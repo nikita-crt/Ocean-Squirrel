@@ -88,12 +88,23 @@ The bug was not limited to this function. The game has **3,102** `addic` sites w
 
 **Fix** (in [`patches/`](patches/)): add the immediate as a 32-bit unsigned value, so `addic rD, rA, -1` carries exactly when `rA != 0`. `subfic` now computes CA as `~rA + imm + 1 > 0xFFFFFFFF`, and `sraw` sets CA when a negative value loses 1 bits. `output.cpp` has been regenerated; it now needs a full rebuild (~48 min) to confirm the game reads the disc.
 
+A follow-up audit of every arithmetic, compare and paired-single opcode (counting real sites in `main.dol`) found four more bugs, fixed in the same rebuild:
+
+| Instruction | Sites | Bug | Effect |
+|---|---|---|---|
+| `andis.` | 17 | Never updated CR0 | The next branch tested a stale comparison |
+| `ps_res`, `ps_rsqrte` | 22 + 22 | Not implemented: called `exit(1)` | Would quit on the first vector normalize |
+| `mulli` | 5,042 | Signed 32-bit overflow (undefined behavior in C++) | The host compiler may miscompile it at `-O2` |
+| `divw` | 267 | `INT_MIN / -1` | SIGFPE on x86 |
+
+`addze`, `addme`, `subfze`, `subfme`, `adde`, `subfe`, `cmpi` and `cmpli` were checked and are correct. `rlwnm` (1 site), `psq_lux`/`psq_stux` (0) and the `OE=1` overflow forms (0) do not occur in this game.
+
 The GX side is fine: a decoder run over a 334 KB FIFO dump consumed every byte cleanly and found only state setup, clears and ~2,400 EFB copies, which is what a black loading screen looks like.
 
 **Next steps**
 
 1. Rebuild and check that `[DI] Read` appears in the log and that GX starts drawing primitives.
-2. Audit the other instructions that set carry or compare against signed immediates (`addze`, `addme`, `subfze`, `cmpli`, `mulli`, …). So far every odd hang has come from the recompiler.
+2. If it hangs again, suspect the recompiler first: so far every odd hang has come from it.
 3. Make null-pointer reads fault instead of returning low memory, so bugs like this crash where they start.
 
 ## How it works
@@ -324,7 +335,7 @@ The proper fix is a Bluetooth (`oh1`) HLE that completes those requests.
 
 ## Contributing
 
-Help is very welcome, especially with **auditing the recompiler's carry and compare instructions**, IOS Bluetooth HLE, and GX rendering once frames start flowing. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. It covers the commit style and the rule about never committing generated code or game data.
+Help is very welcome, especially with **recompiler correctness** (floating-point and load/store opcodes have not been audited yet), IOS Bluetooth HLE, and GX rendering once frames start flowing. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. It covers the commit style and the rule about never committing generated code or game data.
 
 General-purpose fixes to the recompiler and runtime are intended to go back upstream to [NWiiRecomp](https://github.com/BlackLineInteractive/NWiiRecomp).
 
