@@ -208,6 +208,8 @@ NWII_FORCE_WPAD_READY=1 ./build/SpongeBobTruthOrSquare "/path/to/extracted/game/
 | `NWII_GXDUMP=<file>` | Save the raw bytes written to the GX FIFO (decode with [`tools/gxdecode.py`](tools/gxdecode.py)) |
 | `NWII_FIFOTRACE=1` | Report when the CPU FIFO is redirected (display lists) |
 | `SDL_VIDEODRIVER=x11` | Force X11 under Wayland |
+
+The full list is in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 </details>
 
 ## Engineering notes
