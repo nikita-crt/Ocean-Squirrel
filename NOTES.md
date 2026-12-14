@@ -3,6 +3,32 @@
 Notas de sesión, de la más reciente a la más vieja. Las direcciones son del `main.dol` de `R8IE78`.
 Los nombres de funciones vienen de `ToS-Decomp-Wii/config/R8IE78/symbols.txt`.
 
+## Sesión 2026-12-14 (noche): alarmas, pantalla legal e input
+
+- Las corridas no eran deterministas: 9, 13 o 25 lecturas DI con el mismo binario. Todos los hilos menos
+  el principal dormían en `OSSleepTicks`; el de I/O en `IO::DVDWrap::Read → FileHandleData::WaitForCallback`.
+  Los callbacks del DVD sí llegaban (`cb=0x8054A5A0`, resultado 1).
+- Con `[DECfire]` cada 2 000 disparos: el decrementer **disparó 12 veces en el arranque y nunca más**.
+  **Causa:** en `ios.cpp`, el camino de "Context restore" hacía `ctx.dec_written_tb = ctx.read_timebase()`
+  en cada restauración (miles por segundo), así que la cuenta regresiva nunca llegaba a cero y ninguna
+  `OSAlarm` disparaba. Un hilo cuyo callback llegaba antes de dormirse seguía; si se dormía primero, nunca despertaba.
+  **Fix (solo runtime):** no tocar el decrementer al restaurar contexto.
+- Después: el decrementer dispara decenas de miles de veces, **700–850 lecturas DI**, cientos de miles de
+  draws y >100 shaders. **La pantalla legal/copyright se dibuja bien** (fuentes, texturas, TEV).
+- Luego corre Scaleform (`GRendererWiiImpl::DrawIndexedTriList`) y ~2 min después vuelve la pantalla legal:
+  *attract loop*. Casi seguro la pantalla de título espera input.
+- Las capturas de `NWII_SCREENSHOT` leen el EFB, no el XFB: en los tramos de render a textura salen
+  cuadrantes o rectángulos sueltos (cuadrante blanco, barras azules) que no son lo que se ve en la tele.
+- **Input:** `IO::PadNative::Poll` (`0x801DDCF0`) llama a `KPADRead` (`0x8055DCF0`, thunk de `KPADiRead`),
+  `WPADProbe` (`0x80588250`) y `PADRead` (`0x8057A640`). Ninguno estaba enganchado (el análisis no los nombra).
+  Nuevo HLE en `pad.cpp`: `KPADStatus` completo (Wii Remote + Nunchuk, `dev_type=1`, `wpad_err=0`,
+  `dpd_valid_fg=2`), `WPADProbe` (canal 0 conectado) y `NWII_PRESS=<desde>-<hasta>=<máscara hex>`
+  (segundos) para presionar botones en headless. Teclas: Z=A, X=B, Enter=+, flechas, WASD=stick, C/V, H=Home.
+- Cambio en el recompilador (aprobado): declarar todos los handlers de `[hle_hooks]`. Hooks en
+  `recomp_config.toml`. Este build también trae los fixes de punto flotante (aprobados).
+- Percance: `/tmp` es tmpfs (RAM). Las capturas cada 300 presentaciones (~8 000/s offscreen) llenaron 11 GB.
+  Nuevo `NWII_SCREENSHOT_EVERY=<n>`.
+
 ## Sesión 2026-12-14 (tarde): ¡primeros frames!
 
 - El build con el fix del acarreo **lee el disco**: 25 lecturas DI en 2 min (`boot.ini`, `domainUID.dir`, paquetes).

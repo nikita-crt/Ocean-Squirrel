@@ -75,7 +75,10 @@ Al regenerar, `nwiirecomp` sobrescribe esa copia y `CMakeLists.txt` (y quita
 - Pasa el init de OS, IOS, AI, DSP/AX y WPAD (forzado), y arranca los hilos del motor.
 - **Lee el disco** (fix del acarreo) y **dibuja sus primeros frames**: un fundido negro → blanco → negro
   hecho con geometría GX (fix del `sc` que atendía interrupciones con un PC viejo).
-- Bloqueo: lo que va encima del fundido (¿logos?) no se ve. Probablemente texturas o TEV.
+- Con el fix del decrementer (las alarmas no disparaban) carga cientos de archivos y **dibuja la pantalla legal**;
+  luego Scaleform y la intro se repite (*attract loop*).
+- Bloqueo: **input**. Sin HLE de Bluetooth no llega nada del Wii Remote; se enganchan `KPADRead`/`WPADProbe`
+  con `[hle_hooks]` (en compilación). En headless: `NWII_PRESS=<desde>-<hasta>=<máscara hex>`.
 - La auditoría del recompilador (2026-12-14) arregló `andis.`, `ps_res`/`ps_rsqrte`, `mulli` y `divw`.
   Hay fixes de punto flotante escritos en el código fuente que todavía no se han compilado (ver `NOTES.md`).
 - Para contar draws usar `NWII_FRAMESIG`; para capturas, `SDL_VIDEODRIVER=offscreen NWII_SCREENSHOT=<prefijo>`
