@@ -7,7 +7,7 @@
 **SpongeBob's Truth or Square** (Wii · `R8IE78`), running natively on PC.<br>
 The game's PowerPC code is translated to C++ ahead of time and compiled for your CPU. No emulator, no JIT.
 
-![Status](https://img.shields.io/badge/status-first%20frames-yellow)
+![Status](https://img.shields.io/badge/status-title%20screen%20loop-yellow)
 ![Platform](https://img.shields.io/badge/platform-Linux-informational?logo=linux&logoColor=white)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/graphics-OpenGL%204.6-5586A4?logo=opengl&logoColor=white)
@@ -37,7 +37,7 @@ The goal is the same as [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCr
 ## Status
 
 > [!WARNING]
-> **First frames!** The game now reads the disc, runs its render loop and draws its boot screen: a full-screen fade from black to white and back, built from real GX geometry. The logo on that screen does not show up yet. Getting here took a fix for a **carry-flag bug in the recompiler** (the loader gave up on every file) and one for a **cache flush that walked all of memory**. See [Current blocker](#current-blocker-the-boot-logo-is-invisible).
+> **The first real screen renders.** The game reads hundreds of files from the disc and draws its legal/copyright screen with correct text, then starts its Scaleform UI. With no Wii Remote input it plays its intro again and again, like an attract loop. Getting here took three fixes: a **carry-flag bug in the recompiler** (the loader gave up on every file), a **cache flush that walked all of memory**, and **alarms that never rang** (the runtime kept restarting the decrementer). See [Current blocker](#current-blocker-no-wii-remote-input).
 
 ```text
 Boot progress  [████████████████████████░]  ~95%
@@ -55,19 +55,25 @@ Boot progress  [█████████████████████�
 | Audio interface (AI) | ✅ | `AIInit` passes since the AI mirror fix; see [notes](#the-frame-counter-that-was-an-audio-counter) |
 | DSP / AX microcode | ✅ | Task boots, DSP and AI-DMA interrupts fire; see [notes](#a-null-vi-handler-starved-the-dsp) |
 | Engine start | ✅ | No more null-pointer calls since the `lwarx`/`stwcx.` fix; see [notes](#an-off-by-one-byte-refcount) |
-| GX FIFO | ✅ | Parsed cleanly, including the first triangles (3–4 draws per frame on the boot screen) |
-| File loading | ✅ | The loader reads `boot.ini`, `domainUID.dir` and the first packages from the disc since the carry fix; see [notes](#a-carry-flag-that-was-always-0) |
-| **Rendering** | 🔧 | **Blocker.** Frames are presented and the boot fade animates, but the logo texture is not visible |
-| Input, saving | ⏳ | Not started |
+| GX FIFO | ✅ | Parsed cleanly; hundreds of thousands of draws a minute once the intro runs |
+| File loading | ✅ | 700–850 disc reads in the first two or three minutes, since the carry and decrementer fixes; see [notes](#a-carry-flag-that-was-always-0) and [notes](#alarms-that-never-rang) |
+| Rendering | 🔧 | The legal screen renders correctly (fonts, textures, TEV); later intro screens still look wrong in EFB captures |
+| OS alarms / timers | ✅ | `OSSleepTicks` and `OSAlarm` fire since the decrementer fix; see [notes](#alarms-that-never-rang) |
+| **Input** | 🔧 | **Blocker.** No Wii Remote data (no Bluetooth HLE); a `KPADRead`/`WPADProbe` HLE is being built |
+| Saving | ⏳ | Not started |
 
-### Current blocker: the boot logo is invisible
+### Current blocker: no Wii Remote input
 
-The first screen the game draws is a boot screen, most likely its logos: it fades from black to white, holds, and fades back to black, and the presented frames follow it step by step (`NWII_SCREENSHOT`). Each frame has 3–4 draw calls of 30 vertices, but only the flat full-screen color reaches the image. Whatever sits on top of it (the logo, if that is what this screen is) is missing, most likely in texture loading or TEV setup.
+With alarms working, the intro runs: the legal/copyright screen draws correctly, the Scaleform UI renderer (`GRendererWiiImpl::DrawIndexedTriList`) starts, and about two minutes later the legal screen comes back. Most likely the game waits at its title screen and, with nobody pressing anything, goes back to the intro.
+
+Input cannot arrive: the Wii Remote talks over Bluetooth (`/dev/usb/oh1`), which has no HLE, so `WPAD` is only forced to "ready" (`NWII_FORCE_WPAD_READY`). The game reads it through `IO::PadNative::Poll` (`0x801DDCF0`), which calls `KPADRead`, `WPADProbe` and `PADRead`.
+
+**In progress:** HLE handlers for `KPADRead` (a full `KPADStatus` for a Wii Remote with a Nunchuk, fed from the keyboard and mouse) and `WPADProbe`, bound through `[hle_hooks]` in the TOML. A small generic recompiler change declares every `[hle_hooks]` handler, so hooks are not limited to a fixed list. This needs a full rebuild.
 
 **Next steps**
 
-1. Log the draws of the boot screen (`NWII_DRAWLOG`, `NWII_TEVTRACE`) and check their textures and TEV stages.
-2. Let the game get past the logos and see what loads next.
+1. Press A and + at the title screen and see whether the main menu opens.
+2. Check the white fade before the legal screen: it still shows no content.
 3. If it hangs again, suspect the recompiler first: so far every odd hang has come from it.
 
 ## How it works
@@ -218,6 +224,20 @@ An audit of every arithmetic, compare and paired-single opcode (counting real si
 | `divw` | 267 | `INT_MIN / -1` | SIGFPE on x86 |
 
 `addze`, `addme`, `subfze`, `subfme`, `adde`, `subfe`, `cmpi` and `cmpli` were checked and are correct. `rlwnm` (1 site), `psq_lux`/`psq_stux` (0) and the `OE=1` overflow forms (0) do not occur in this game.
+
+#### Alarms that never rang
+
+With the cache flush fixed, the game still loaded only some of its files, and a different number on every run (9, 13 or 25 reads). Every thread except the main one was asleep in `OSSleepTicks`, including the I/O thread:
+
+```
+IO::MediaLFSTask::ExecuteStep → IO::DVDWrap::Read → IO::FileHandleData::WaitForCallback → OSSleepTicks
+```
+
+The DVD callbacks were arriving, so the problem was the wake-up: `OSSleepTicks` sleeps on an `OSAlarm`, and alarms are driven by the decrementer. Logging its exceptions showed it fired **12 times during boot and never again**.
+
+The runtime's context-restore path reset the decrementer's start time (`dec_written_tb`) on every restore. Restores happen thousands of times a second, so the countdown never reached zero. A thread whose DVD callback came before it went to sleep kept going; one that went to sleep first never woke up. That made the hang depend on timing.
+
+**Fix** (in [`patches/`](patches/), runtime only): leave the decrementer alone on context restore. After it, the decrementer fires tens of thousands of times, the game reads 700–850 files in the first minutes, and the legal screen renders.
 
 #### A cache flush that walked all of memory
 
