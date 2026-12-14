@@ -1,8 +1,7 @@
 diff --git a/nWiiRecomp/src/recompiler.cpp b/nWiiRecomp/src/recompiler.cpp
-index b8946e0..0e7283b 100644
 --- a/nWiiRecomp/src/recompiler.cpp
 +++ b/nWiiRecomp/src/recompiler.cpp
-@@ -81,6 +81,12 @@ static bool is_hle_function(const std::string &name) {
+@@ -81,6 +81,12 @@
  }
  
  
@@ -15,7 +14,7 @@ index b8946e0..0e7283b 100644
  std::vector<std::string> Recompiler::generate_cpp(uint32_t entry_point) {
    std::vector<std::string> generated_files;
  
-@@ -766,8 +772,9 @@ std::vector<std::string> Recompiler::generate_cpp(uint32_t entry_point) {
+@@ -766,8 +772,9 @@
      out << "                if (!found) std::exit(1);\n";
      out << "            }\n";
      out << "        }\n";
@@ -27,7 +26,7 @@ index b8946e0..0e7283b 100644
      out << "    for (int i=0; i<10; ++i) {\n";
      out << "        std::cout << \"  0x\" << std::hex << "
             "pc_history[(pc_history_idx + i) % 10] << \"\\n\";\n";
-@@ -1916,9 +1923,11 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -1916,9 +1923,11 @@
              << "] > 0); ctx.cr[0].eq = (ctx.gpr[" << rD << "] == 0);\n";
        }
      } else if (xo == 491) {
@@ -42,7 +41,7 @@ index b8946e0..0e7283b 100644
        if (ppc_inst.value() & 1) {
          out << "    ctx.cr[0].lt = ((int32_t)ctx.gpr[" << rD
              << "] < 0); ctx.cr[0].gt = ((int32_t)ctx.gpr[" << rD
-@@ -1991,10 +2000,17 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -1991,10 +2000,17 @@
              << "] > 0); ctx.cr[0].eq = (ctx.gpr[" << rA << "] == 0);\n";
        }
      } else if (xo == 792) {
@@ -64,7 +63,7 @@ index b8946e0..0e7283b 100644
        if (ppc_inst.value() & 1) {
          out << "    ctx.cr[0].lt = ((int32_t)ctx.gpr[" << rA
              << "] < 0); ctx.cr[0].gt = ((int32_t)ctx.gpr[" << rA
-@@ -2180,11 +2196,10 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2180,11 +2196,10 @@
              << "] > 0); ctx.cr[0].eq = (ctx.gpr[" << rA << "] == 0);\n";
        }
      } else if (xo == 20) { 
@@ -79,7 +78,7 @@ index b8946e0..0e7283b 100644
        out << "    ctx.cr[0].eq = true; ctx.cr[0].lt = false; ctx.cr[0].gt = "
               "false; // always succeed\n";
      } else if (xo == 119) { 
-@@ -2326,23 +2341,25 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2326,23 +2341,25 @@
            << "], ctx.fpr[" << ppc_inst.rs() << "]); // stfdux\n";
        out << "    ctx.gpr[" << rA << "] += ctx.gpr[" << rB << "];\n";
      } else if (xo == 983) { 
@@ -114,7 +113,7 @@ index b8946e0..0e7283b 100644
      } else if (xo == 55) { 
        out << "    { uint32_t ea = ctx.gpr[" << rA << "] + ctx.gpr[" << rB
            << "]; ";
-@@ -2356,8 +2373,8 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2356,8 +2373,8 @@
        out << "        ctx.gpr[" << rA << "] = ea;\n";
        out << "    } // stwux\n";
      } else if (xo == 918) { 
@@ -125,7 +124,7 @@ index b8946e0..0e7283b 100644
            << ppc_inst.rs() << "] >> 8) & 0xFF)); // sthbrx\n";
      } else if (xo == 595 || xo == 210) { 
        out << "    // mfsr/mtsr stub\n";
-@@ -2415,23 +2432,37 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2415,23 +2432,37 @@
      out << "    ctx.cr[0].lt = ((int32_t)ctx.gpr[" << rA << "] < 0);\n";
      out << "    ctx.cr[0].gt = ((int32_t)ctx.gpr[" << rA << "] > 0);\n";
      out << "    ctx.cr[0].eq = (ctx.gpr[" << rA << "] == 0);\n";
@@ -173,7 +172,7 @@ index b8946e0..0e7283b 100644
      out << "        ctx.gpr[" << rD << "] = (uint32_t)res;\n";
      out << "        ctx.xer = (ctx.xer & ~(1 << 29)) | (((res >> 32) & 1) << "
             "29); // CA\n";
-@@ -2441,8 +2472,10 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2441,8 +2472,10 @@
      uint32_t rA = ppc_inst.ra();
      int32_t simm = ppc_inst.simm();
      out << "    {\n";
@@ -186,7 +185,7 @@ index b8946e0..0e7283b 100644
      out << "        ctx.gpr[" << rD << "] = (uint32_t)res;\n";
      out << "        ctx.xer = (ctx.xer & ~(1 << 29)) | (((res >> 32) & 1) << "
             "29); // CA\n";
-@@ -2509,6 +2542,20 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2509,6 +2542,20 @@
      } else if (xo == 23) {
        out << "    ctx.ps_sel(" << frD << ", " << frA << ", " << frC << ", "
            << frB << ");\n";
@@ -207,7 +206,7 @@ index b8946e0..0e7283b 100644
      } else if (xo_10 == 72) {
        out << "    ctx.ps_mr(" << frD << ", " << frB << ");\n";
      } else if (xo_10 == 40) {
-@@ -2541,6 +2588,16 @@ void Recompiler::emit_instruction(std::ostream &out,
+@@ -2541,6 +2588,16 @@
      } else if (xo_10 == 96) {
        out << "    ctx.ps_cmpo1(" << (frD >> 2) << ", " << frA << ", " << frB
            << ");\n";
@@ -257,16 +256,18 @@ index 183b710..9f30a06 100644
  
  void trace_call(uint32_t func_addr, CPUContext &ctx) {
 diff --git a/nWiiRuntime/src/hle/ios.cpp b/nWiiRuntime/src/hle/ios.cpp
-index 7291c84..b9d9892 100644
+index 7291c84..bb2b534 100644
 --- a/nWiiRuntime/src/hle/ios.cpp
 +++ b/nWiiRuntime/src/hle/ios.cpp
-@@ -663,13 +663,23 @@ bool handle_syscall(CPUContext &ctx) {
+@@ -663,13 +663,25 @@ bool handle_syscall(CPUContext &ctx) {
    case 0x6C:
      IOS_IoctlvAsync(ctx);
      break;
 -  default:
 -
 -    
+-    if (process_pending_callbacks(ctx))
+-      return true;
 +  default: {
 +  // The SDK issues a plain `sc` after cache maintenance (DCFlushRange etc.) as a
 +  // sync. That is expected and very frequent, so log only the first few.
@@ -278,16 +279,18 @@ index 7291c84..b9d9892 100644
 +            << " r5=0x" << ctx.gpr[5]
 +            << " pc=0x" << ctx.pc
 +            << std::dec << "\n";
-+  
-     if (process_pending_callbacks(ctx))
-       return true;
++    // Do not take interrupts here. The generated code does not set ctx.pc
++    // before `sc`, so ctx.pc still holds the last branch (in DCFlushRange, the
++    // `bdnz` of the flush loop). Saving a context there resumes the loop with
++    // CTR = 0, and `bdnz` then wraps to 0xFFFFFFFF. Pending interrupts are taken
++    // at the next branch, where ctx.pc is correct.
      break;
    }
 +  }
  
    ctx.pc = old_pc; 
    return false;
-@@ -1008,6 +1018,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1008,6 +1020,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
    if (ctx.in_callback && ctx.pc == 0xFFFFFFFC) {
      
      ctx.in_callback = false;
@@ -295,7 +298,7 @@ index 7291c84..b9d9892 100644
    }
  
    if (ctx.in_callback) {
-@@ -1283,17 +1294,25 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1283,17 +1296,25 @@ bool process_pending_callbacks(CPUContext &ctx) {
                int os_intr = -1;
                uint32_t bit_to_clear = 0;
                
@@ -332,7 +335,7 @@ index 7291c84..b9d9892 100644
  
                if (os_intr != -1) {
                    uint32_t handler = ctx.mmu.read32(0x80003040 + os_intr * 4);
-@@ -1307,13 +1326,16 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1307,13 +1328,16 @@ bool process_pending_callbacks(CPUContext &ctx) {
                                          << ctx.pc << std::dec << "\n";
                        }
                        
@@ -356,7 +359,7 @@ index 7291c84..b9d9892 100644
                        }
                        if (std::getenv("NWII_SAMPLE")) {
                            static uint64_t census[32] = {0};
-@@ -1372,6 +1394,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1372,6 +1396,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
                        ctx.backup_stack.push(bk);
  
                        ctx.in_callback = true;
@@ -364,7 +367,7 @@ index 7291c84..b9d9892 100644
                        ctx.callback_depth++;
                        ctx.srr0 = ctx.pc;
                        ctx.srr1 = ctx.msr | 0x8000;
-@@ -1458,6 +1481,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1458,6 +1483,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
    ctx.backup_stack.push(bk);
  
    ctx.in_callback = true;

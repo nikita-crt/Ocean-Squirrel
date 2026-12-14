@@ -115,7 +115,7 @@
    return result;
  }
  
-@@ -761,6 +758,13 @@
+@@ -763,6 +760,13 @@
      return false;
    for (int i = 0; i < 32; i++)
      ctx.gpr[i] = ctx.mmu.read32(c + i * 4);
@@ -129,7 +129,7 @@
    uint32_t cr_val = ctx.mmu.read32(c + 0x80);
    for (int i = 0; i < 8; i++) {
      uint32_t nib = (cr_val >> (28 - i * 4)) & 0xF;
-@@ -796,6 +800,28 @@
+@@ -798,6 +802,28 @@
  int g_trace_after_dec = 0;
  
  bool process_pending_callbacks(CPUContext &ctx) {
@@ -158,7 +158,7 @@
  
    
    if (std::getenv("NWII_SAMPLE")) {
-@@ -820,6 +846,52 @@
+@@ -822,6 +848,52 @@
        }
    }
  
@@ -211,7 +211,7 @@
    {
      static uint32_t trace_pc = []() -> uint32_t {
        const char *e = std::getenv("NWII_LOOPTRACE");
-@@ -840,8 +912,23 @@
+@@ -842,8 +914,23 @@
      static bool sample = std::getenv("NWII_SAMPLE") != nullptr;
      static uint64_t n = 0;
      if (sample && (++n % 400000) == 0)
@@ -219,7 +219,7 @@
        std::cout << "[Sample] pc=0x" << std::hex << ctx.pc << " lr=0x" << ctx.lr
 -                << " r3=0x" << ctx.gpr[3] << std::dec << "\n";
 +                << " r3=0x" << ctx.gpr[3] << " r28=0x" << ctx.gpr[28] << " r29=0x" << ctx.gpr[29]
-+                << " r30=0x" << ctx.gpr[30] << " r31=0x" << ctx.gpr[31];
++                << " r30=0x" << ctx.gpr[30] << " r31=0x" << ctx.gpr[31] << " r4=0x" << ctx.gpr[4] << " ctr=0x" << ctx.ctr << " bkdepth=" << std::dec << ctx.backup_stack.size() << " cbdepth=" << ctx.callback_depth << std::hex;
 +      // NWII_STACKSAMPLE=1: append the guest return-address chain.
 +      static const bool stack = std::getenv("NWII_STACKSAMPLE") != nullptr;
 +      if (stack) {
@@ -236,7 +236,7 @@
    }
  
    
-@@ -1005,15 +1092,22 @@
+@@ -1007,15 +1094,22 @@
    nwii::runtime::hw::di_tick();
  
    if (ctx.vblank_pending) {
@@ -266,7 +266,7 @@
  
    if (ctx.in_callback && ctx.pc == 0xFFFFFFFC) {
      
-@@ -1067,7 +1161,27 @@
+@@ -1069,7 +1163,27 @@
        nwii::runtime::EventScheduler::get().advance(ctx, ctx.read_timebase());
    }
  
@@ -295,7 +295,7 @@
    if (ctx.dec_expired() && (ctx.msr & 0x8000) && !ctx.in_callback) {
        ctx.dec_irq_pending = false; 
        if (std::getenv("NWII_SAMPLE")) {
-@@ -1170,7 +1284,17 @@
+@@ -1172,7 +1286,17 @@
            longjmp(ctx.exception_jmp_buf, 1);
        }
    }
@@ -314,7 +314,7 @@
    uint32_t active_ints = nwii::runtime::hw::pi_intsr & nwii::runtime::hw::pi_intmr;
  
    
-@@ -1203,6 +1327,24 @@
+@@ -1205,6 +1329,24 @@
  
        
        bool idle = (ctx.mmu.read32(0x800000E4) == 0);
@@ -339,7 +339,7 @@
  
        
  
-@@ -1217,33 +1359,24 @@
+@@ -1219,33 +1361,24 @@
                              << sched_disabled << " in_flight=" << handler_in_flight
                              << " pc=0x" << std::hex << ctx.pc << std::dec << "\n";
            }
