@@ -25,5 +25,5 @@
     "NWiiRecomp / PowerPC recompiler fixes",
     "Wii hardware knowledge: IOS, GX, DSP"
   ],
-  "notes": "Early: boots through OS, IOS, audio and DSP init and starts the engine, but does not reach gameplay yet. Recompiler changes are published as patches against NWiiRecomp."
+  "notes": "Early: boots through OS, IOS, audio and DSP init, reads the disc and draws its first frames (the boot-screen fade), but does not reach gameplay yet. Recompiler changes are published as patches against NWiiRecomp."
 }

@@ -7,7 +7,7 @@
 **SpongeBob's Truth or Square** (Wii · `R8IE78`), running natively on PC.<br>
 The game's PowerPC code is translated to C++ ahead of time and compiled for your CPU. No emulator, no JIT.
 
-![Status](https://img.shields.io/badge/status-boots%20to%20main%20loop-yellow)
+![Status](https://img.shields.io/badge/status-first%20frames-yellow)
 ![Platform](https://img.shields.io/badge/platform-Linux-informational?logo=linux&logoColor=white)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/graphics-OpenGL%204.6-5586A4?logo=opengl&logoColor=white)
@@ -37,7 +37,7 @@ The goal is the same as [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCr
 ## Status
 
 > [!WARNING]
-> **The file-loading blocker is understood and a fix is waiting for a rebuild.** The game gets through OS, IOS, audio, DSP and Wii Remote init and starts its engine threads, but its loader never read the disc. The cause was a **carry-flag bug in the recompiler**: one broken status check made the loader give up on every file. The fix is in [`patches/`](patches/) and the code has been regenerated, but the 48-minute build has not run yet, so it is still unverified. See [Current blocker](#current-blocker-a-carry-flag-that-was-always-0).
+> **First frames!** The game now reads the disc, runs its render loop and draws its boot screen: a full-screen fade from black to white and back, built from real GX geometry. The logo on that screen does not show up yet. Getting here took a fix for a **carry-flag bug in the recompiler** (the loader gave up on every file) and one for a **cache flush that walked all of memory**. See [Current blocker](#current-blocker-the-boot-logo-is-invisible).
 
 ```text
 Boot progress  [████████████████████████░]  ~95%
@@ -55,57 +55,20 @@ Boot progress  [█████████████████████�
 | Audio interface (AI) | ✅ | `AIInit` passes since the AI mirror fix; see [notes](#the-frame-counter-that-was-an-audio-counter) |
 | DSP / AX microcode | ✅ | Task boots, DSP and AI-DMA interrupts fire; see [notes](#a-null-vi-handler-starved-the-dsp) |
 | Engine start | ✅ | No more null-pointer calls since the `lwarx`/`stwcx.` fix; see [notes](#an-off-by-one-byte-refcount) |
-| GX FIFO | ✅ | Parsed cleanly; so far only state, clears and EFB copies (a black loading screen), no geometry yet |
-| **File loading** | 🔧 | **Blocker.** Root cause found (recompiler carry bug) and fixed; waiting on a rebuild to verify |
-| Rendering | ⏳ | Waiting on file loading |
+| GX FIFO | ✅ | Parsed cleanly, including the first triangles (3–4 draws per frame on the boot screen) |
+| File loading | ✅ | The loader reads `boot.ini`, `domainUID.dir` and the first packages from the disc since the carry fix; see [notes](#a-carry-flag-that-was-always-0) |
+| **Rendering** | 🔧 | **Blocker.** Frames are presented and the boot fade animates, but the logo texture is not visible |
 | Input, saving | ⏳ | Not started |
 
-### Current blocker: a carry flag that was always 0
+### Current blocker: the boot logo is invisible
 
-Function names below come from the symbol map in [ToS-Decomp-Wii](https://github.com/spongeis5/ToS-Decomp-Wii) (`config/R8IE78/symbols.txt`), which covers this exact `main.dol`.
-
-**Symptom.** The main thread hung here:
-
-```
-main → System::Game::Run → Step → zMainOGModule::UpdateGameApp → zMainInit
-  → zSceneLoadPackFile → xSTPreLoadScene → Loader::DomainDirMgr::PackFilePath
-    → Loader::Directory::FindEntry   (count read as 0x52384945 = "R8IE")
-```
-
-`FindEntry` was handed a **NULL directory**. The runtime maps address 0 onto `0x80000000`, so the entry count became the game ID `"R8IE"` (about 1.38 billion) and the search never ended. `DVDOpen` succeeded for `./boot.ini` and `./domainUID.dir`, but `/dev/di` never received a single read command (`0x71`).
-
-**Chase.** Watching the `Loader::WholeFile` state word with `NWII_WATCH` showed what the loader did with each file: 1 (open) → 2 (wait) → **7 (error)** → 8 (done), never reaching 3 (read). That came straight after state 2's status check, `Loader::CheckIsOk`:
-
-```asm
-addi   r3, r3, -2      # status - 2
-addic  r0, r3, -1      # CA = (status - 2) != 0
-subfe  r3, r0, r3      # r3 = CA   →   returns (status != 2)
-```
-
-This is a standard compiler idiom for `x != 0` that depends on the carry bit (`XER.CA`) set by `addic`. The recompiler added the immediate as a **sign-extended 64-bit value**, so `x + 0xFFFFFFFFFFFFFFFF` never carried past bit 32 and CA was **always 0**. `CheckIsOk` returned "not OK" for every file, `BootStrapper::BootStrap` dropped `boot.ini` and `domainUID.dir`, and the directory stayed NULL.
-
-The bug was not limited to this function. The game has **3,102** `addic` sites with a negative immediate. On top of that, `subfic` (1,591 sites) never set CA at all, and neither did `sraw`.
-
-**Fix** (in [`patches/`](patches/)): add the immediate as a 32-bit unsigned value, so `addic rD, rA, -1` carries exactly when `rA != 0`. `subfic` now computes CA as `~rA + imm + 1 > 0xFFFFFFFF`, and `sraw` sets CA when a negative value loses 1 bits. `output.cpp` has been regenerated; it now needs a full rebuild (~48 min) to confirm the game reads the disc.
-
-A follow-up audit of every arithmetic, compare and paired-single opcode (counting real sites in `main.dol`) found four more bugs, fixed in the same rebuild:
-
-| Instruction | Sites | Bug | Effect |
-|---|---|---|---|
-| `andis.` | 17 | Never updated CR0 | The next branch tested a stale comparison |
-| `ps_res`, `ps_rsqrte` | 22 + 22 | Not implemented: called `exit(1)` | Would quit on the first vector normalize |
-| `mulli` | 5,042 | Signed 32-bit overflow (undefined behavior in C++) | The host compiler may miscompile it at `-O2` |
-| `divw` | 267 | `INT_MIN / -1` | SIGFPE on x86 |
-
-`addze`, `addme`, `subfze`, `subfme`, `adde`, `subfe`, `cmpi` and `cmpli` were checked and are correct. `rlwnm` (1 site), `psq_lux`/`psq_stux` (0) and the `OE=1` overflow forms (0) do not occur in this game.
-
-The GX side is fine: a decoder run over a 334 KB FIFO dump consumed every byte cleanly and found only state setup, clears and ~2,400 EFB copies, which is what a black loading screen looks like.
+The first screen the game draws is a boot screen, most likely its logos: it fades from black to white, holds, and fades back to black, and the presented frames follow it step by step (`NWII_SCREENSHOT`). Each frame has 3–4 draw calls of 30 vertices, but only the flat full-screen color reaches the image. Whatever sits on top of it (the logo, if that is what this screen is) is missing, most likely in texture loading or TEV setup.
 
 **Next steps**
 
-1. Rebuild and check that `[DI] Read` appears in the log and that GX starts drawing primitives.
-2. If it hangs again, suspect the recompiler first: so far every odd hang has come from it.
-3. Make null-pointer reads fault instead of returning low memory, so bugs like this crash where they start.
+1. Log the draws of the boot screen (`NWII_DRAWLOG`, `NWII_TEVTRACE`) and check their textures and TEV stages.
+2. Let the game get past the logos and see what loads next.
+3. If it hangs again, suspect the recompiler first: so far every odd hang has come from it.
 
 ## How it works
 
@@ -216,6 +179,53 @@ The full list is in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
 <details open>
 <summary><b>The "frame counter" that was an audio counter</b></summary>
+
+#### A carry flag that was always 0
+
+Function names below come from the symbol map in [ToS-Decomp-Wii](https://github.com/spongeis5/ToS-Decomp-Wii) (`config/R8IE78/symbols.txt`), which covers this exact `main.dol`.
+
+**Symptom.** The main thread hung here:
+
+```
+main → System::Game::Run → Step → zMainOGModule::UpdateGameApp → zMainInit
+  → zSceneLoadPackFile → xSTPreLoadScene → Loader::DomainDirMgr::PackFilePath
+    → Loader::Directory::FindEntry   (count read as 0x52384945 = "R8IE")
+```
+
+`FindEntry` was handed a **NULL directory**. The runtime maps address 0 onto `0x80000000`, so the entry count became the game ID `"R8IE"` (about 1.38 billion) and the search never ended. `DVDOpen` succeeded for `./boot.ini` and `./domainUID.dir`, but `/dev/di` never received a single read command (`0x71`).
+
+**Chase.** Watching the `Loader::WholeFile` state word with `NWII_WATCH` showed what the loader did with each file: 1 (open) → 2 (wait) → **7 (error)** → 8 (done), never reaching 3 (read). That came straight after state 2's status check, `Loader::CheckIsOk`:
+
+```asm
+addi   r3, r3, -2      # status - 2
+addic  r0, r3, -1      # CA = (status - 2) != 0
+subfe  r3, r0, r3      # r3 = CA   →   returns (status != 2)
+```
+
+This is a standard compiler idiom for `x != 0` that depends on the carry bit (`XER.CA`) set by `addic`. The recompiler added the immediate as a **sign-extended 64-bit value**, so `x + 0xFFFFFFFFFFFFFFFF` never carried past bit 32 and CA was **always 0**. `CheckIsOk` returned "not OK" for every file, `BootStrapper::BootStrap` dropped `boot.ini` and `domainUID.dir`, and the directory stayed NULL.
+
+The bug was not limited to this function. The game has **3,102** `addic` sites with a negative immediate. On top of that, `subfic` (1,591 sites) never set CA at all, and neither did `sraw`.
+
+**Fix** (in [`patches/`](patches/)): add the immediate as a 32-bit unsigned value, so `addic rD, rA, -1` carries exactly when `rA != 0`. `subfic` now computes CA as `~rA + imm + 1 > 0xFFFFFFFF`, and `sraw` sets CA when a negative value loses 1 bits. After the rebuild the game reads the disc: 25 reads in the first two minutes.
+
+An audit of every arithmetic, compare and paired-single opcode (counting real sites in `main.dol`) found four more bugs, fixed in the same rebuild:
+
+| Instruction | Sites | Bug | Effect |
+|---|---|---|---|
+| `andis.` | 17 | Never updated CR0 | The next branch tested a stale comparison |
+| `ps_res`, `ps_rsqrte` | 22 + 22 | Not implemented: called `exit(1)` | Would quit on the first vector normalize |
+| `mulli` | 5,042 | Signed 32-bit overflow (undefined behavior in C++) | The host compiler may miscompile it at `-O2` |
+| `divw` | 267 | `INT_MIN / -1` | SIGFPE on x86 |
+
+`addze`, `addme`, `subfze`, `subfme`, `adde`, `subfe`, `cmpi` and `cmpli` were checked and are correct. `rlwnm` (1 site), `psq_lux`/`psq_stux` (0) and the `OE=1` overflow forms (0) do not occur in this game.
+
+#### A cache flush that walked all of memory
+
+With the disc working, the main thread got stuck in `DCFlushRange`, called from `Graphics::TextureRenderTargetWii::Finish` with a sane 32 KB size, but its pointer was sweeping the whole 4 GB address space. Logging `CTR` in the samples showed it at `0xFFFExxxx` for a 40-byte flush that needs 2 iterations: the `bdnz` loop had wrapped from 0.
+
+Watching the saved `CTR` slot of the thread's `OSContext` (`+0x88`) caught the runtime saving the context **with `CTR = 0` and `PC` at the `bdnz`**. The SDK's flush ends with a plain `sc` as a sync. The runtime's syscall handler took pending interrupts there, but the generated code does not set `ctx.pc` before `sc`, so `PC` still pointed at the loop's last branch. On resume, `bdnz` decremented 0 to `0xFFFFFFFF`.
+
+**Fix** (in [`patches/`](patches/), runtime only): an unknown `sc` no longer takes interrupts; they are taken at the next branch, where `PC` is right. After this the game left the flush loop and drew its first frames.
 
 #### The frame counter that was an audio counter
 
