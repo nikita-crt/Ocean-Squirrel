@@ -256,7 +256,7 @@ index 183b710..9f30a06 100644
  
  void trace_call(uint32_t func_addr, CPUContext &ctx) {
 diff --git a/nWiiRuntime/src/hle/ios.cpp b/nWiiRuntime/src/hle/ios.cpp
-index 7291c84..bb2b534 100644
+index 7291c84..a32e105 100644
 --- a/nWiiRuntime/src/hle/ios.cpp
 +++ b/nWiiRuntime/src/hle/ios.cpp
 @@ -663,13 +663,25 @@ bool handle_syscall(CPUContext &ctx) {
@@ -290,7 +290,22 @@ index 7291c84..bb2b534 100644
  
    ctx.pc = old_pc; 
    return false;
-@@ -1008,6 +1020,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -874,11 +886,9 @@ bool process_pending_callbacks(CPUContext &ctx) {
+       ctx.dispatch_saved_ctx = 0;
+     }
+     if (hle_load_context_from_guest(ctx)) {
+-
+-      
+-
+-      
+-      ctx.dec_written_tb = ctx.read_timebase();
++      // Do not touch the decrementer here. Restarting its countdown on every
++      // context restore (thousands a second) kept it from ever expiring, so
++      // OSAlarm stopped firing after boot and OSSleepTicks never woke up.
+       static uint32_t restore_count = 0;
+       restore_count++;
+       if (ctx.pc == 0 || (restore_count % 64) == 1) {
+@@ -1008,6 +1018,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
    if (ctx.in_callback && ctx.pc == 0xFFFFFFFC) {
      
      ctx.in_callback = false;
@@ -298,7 +313,7 @@ index 7291c84..bb2b534 100644
    }
  
    if (ctx.in_callback) {
-@@ -1283,17 +1296,25 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1283,17 +1294,25 @@ bool process_pending_callbacks(CPUContext &ctx) {
                int os_intr = -1;
                uint32_t bit_to_clear = 0;
                
@@ -335,7 +350,7 @@ index 7291c84..bb2b534 100644
  
                if (os_intr != -1) {
                    uint32_t handler = ctx.mmu.read32(0x80003040 + os_intr * 4);
-@@ -1307,13 +1328,16 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1307,13 +1326,16 @@ bool process_pending_callbacks(CPUContext &ctx) {
                                          << ctx.pc << std::dec << "\n";
                        }
                        
@@ -359,7 +374,7 @@ index 7291c84..bb2b534 100644
                        }
                        if (std::getenv("NWII_SAMPLE")) {
                            static uint64_t census[32] = {0};
-@@ -1372,6 +1396,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1372,6 +1394,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
                        ctx.backup_stack.push(bk);
  
                        ctx.in_callback = true;
@@ -367,7 +382,7 @@ index 7291c84..bb2b534 100644
                        ctx.callback_depth++;
                        ctx.srr0 = ctx.pc;
                        ctx.srr1 = ctx.msr | 0x8000;
-@@ -1458,6 +1483,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
+@@ -1458,6 +1481,7 @@ bool process_pending_callbacks(CPUContext &ctx) {
    ctx.backup_stack.push(bk);
  
    ctx.in_callback = true;

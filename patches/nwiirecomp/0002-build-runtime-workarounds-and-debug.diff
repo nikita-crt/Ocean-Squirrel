@@ -22,7 +22,23 @@
    if (!ctx->is_running) {
      std::cout << "[Thread] CPU Core exited: shutdown requested (window closed "
                   "or quit). NOT a crash." << std::endl;
-@@ -732,4 +740,4 @@
+@@ -681,7 +689,14 @@
+ 
+         if (const char *shot_pfx = std::getenv("NWII_SCREENSHOT")) {
+           static int shot_frame = 0;
+-          if ((++shot_frame % 300) == 0) {
++          // NWII_SCREENSHOT_EVERY=<n>: presents between shots (default 300).
++          // Offscreen runs present thousands of times a second, so keep it large.
++          static const int shot_every = [] {
++            const char *e = std::getenv("NWII_SCREENSHOT_EVERY");
++            int v = e ? std::atoi(e) : 300;
++            return v > 0 ? v : 300;
++          }();
++          if ((++shot_frame % shot_every) == 0) {
+             std::vector<unsigned char> px(640 * 480 * 4);
+             glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
+             glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+@@ -732,4 +747,4 @@
  
    nwii::runtime::shutdown();
    return 0;
@@ -236,7 +252,7 @@
    }
  
    
-@@ -1007,15 +1094,22 @@
+@@ -1005,15 +1092,22 @@
    nwii::runtime::hw::di_tick();
  
    if (ctx.vblank_pending) {
@@ -266,7 +282,7 @@
  
    if (ctx.in_callback && ctx.pc == 0xFFFFFFFC) {
      
-@@ -1069,7 +1163,27 @@
+@@ -1067,12 +1161,32 @@
        nwii::runtime::EventScheduler::get().advance(ctx, ctx.read_timebase());
    }
  
@@ -295,7 +311,13 @@
    if (ctx.dec_expired() && (ctx.msr & 0x8000) && !ctx.in_callback) {
        ctx.dec_irq_pending = false; 
        if (std::getenv("NWII_SAMPLE")) {
-@@ -1172,7 +1286,17 @@
+           static uint32_t df = 0;
+-          if (df++ < 12)
++          if (df++ < 12 || df % 2000 == 0)
+               std::cout << "[DECfire] #" << df << " pc=0x" << std::hex << ctx.pc
+                         << " lr=0x" << ctx.lr << " inst=" << std::dec
+                         << ctx.inst_count << "\n";
+@@ -1170,7 +1284,17 @@
            longjmp(ctx.exception_jmp_buf, 1);
        }
    }
@@ -314,7 +336,7 @@
    uint32_t active_ints = nwii::runtime::hw::pi_intsr & nwii::runtime::hw::pi_intmr;
  
    
-@@ -1205,6 +1329,24 @@
+@@ -1203,6 +1327,24 @@
  
        
        bool idle = (ctx.mmu.read32(0x800000E4) == 0);
@@ -339,7 +361,7 @@
  
        
  
-@@ -1219,33 +1361,24 @@
+@@ -1217,33 +1359,24 @@
                              << sched_disabled << " in_flight=" << handler_in_flight
                              << " pc=0x" << std::hex << ctx.pc << std::dec << "\n";
            }
