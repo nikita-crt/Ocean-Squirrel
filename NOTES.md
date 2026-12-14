@@ -3,6 +3,28 @@
 Notas de sesión, de la más reciente a la más vieja. Las direcciones son del `main.dol` de `R8IE78`.
 Los nombres de funciones vienen de `ToS-Decomp-Wii/config/R8IE78/symbols.txt`.
 
+## Sesión 2026-12-14 (tarde): ¡primeros frames!
+
+- El build con el fix del acarreo **lee el disco**: 25 lecturas DI en 2 min (`boot.ini`, `domainUID.dir`, paquetes).
+- Nuevo cuelgue: `DCFlushRange` llamado desde `Graphics::TextureRenderTargetWii::Finish` (`0x801CD3C0`)
+  con un tamaño sano (`0x8000`, el campo `+344` del objeto), pero el puntero recorría los 4 GB.
+  Con `ctr` en las muestras: `r4=0x28` (2 vueltas) pero `ctr=0xFFFEC8E7`. El `bdnz` dio la vuelta desde 0.
+- `NWII_WATCH` sobre el `CTR` guardado del hilo principal (`OSContext 0x807E8818 + 0x88`) mostró
+  `= 0x0 pc=0x8056df84`: el runtime guardó el contexto con `CTR = 0` y el PC en el `bdnz`.
+  **Causa:** `DCFlushRange`/`DCStoreRange` terminan con `sc` (sync). `handle_syscall` atendía
+  interrupciones pendientes ahí, pero el código generado no actualiza `ctx.pc` antes de `sc`, así que
+  el PC seguía en el `bdnz`. Al reanudar, `bdnz` decrementa 0 → `0xFFFFFFFF`.
+  **Fix (solo runtime):** un `sc` desconocido ya no atiende interrupciones; se atienden en el siguiente branch.
+  Además, el código generado ignora el valor de retorno de `handle_syscall` (pendiente de arreglar en el recompilador).
+- Después del fix: **el FIFO trae triángulos** (3–4 draws por frame, 30 vértices, VAT 2). Las capturas
+  (`SDL_VIDEODRIVER=offscreen NWII_SCREENSHOT=<prefijo>`) muestran un fundido negro → blanco en 14 pasos,
+  blanco sostenido y blanco → negro. Solo se ve el color plano: lo que va encima (¿logos?) no aparece.
+- Hallazgo aparte: el fallback del dispatcher (`UNKNOWN DISPATCH TO 0x8057247c`, `OSRestoreInterrupts+0x1C`)
+  toma la **primera** función cuyo rango contiene la dirección, y `g_func_bounds` le da a
+  `GWaitConditionImpl::AlarmHandler` (`0x8050D8C0`) un final de `0x80576798`. Funciona porque esa función
+  trae una copia del mismo código, pero conviene elegir el rango más ajustado.
+- `draws_snap` en `[GXPROF]` no sirve para contar draws (se reinicia y solo cuenta snapshots): usar `NWII_FRAMESIG`.
+
 ## Sesión 2026-12-14: auditoría del recompilador
 
 Antes de probar el fix del acarreo se revisaron todas las instrucciones aritméticas, de

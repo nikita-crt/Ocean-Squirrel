@@ -73,11 +73,13 @@ Al regenerar, `nwiirecomp` sobrescribe esa copia y `CMakeLists.txt` (y quita
 ## Estado actual (2026-12-14)
 
 - Pasa el init de OS, IOS, AI, DSP/AX y WPAD (forzado), y arranca los hilos del motor.
-- Bloqueo: el loader nunca leía el disco por un **bug de acarreo** en `addic`/`subfic`/`sraw`.
-  Ya está arreglado; falta confirmarlo con el build en curso (`[DI] Read` en el log).
+- **Lee el disco** (fix del acarreo) y **dibuja sus primeros frames**: un fundido negro → blanco → negro
+  hecho con geometría GX (fix del `sc` que atendía interrupciones con un PC viejo).
+- Bloqueo: lo que va encima del fundido (¿logos?) no se ve. Probablemente texturas o TEV.
 - La auditoría del recompilador (2026-12-14) arregló `andis.`, `ps_res`/`ps_rsqrte`, `mulli` y `divw`.
   Hay fixes de punto flotante escritos en el código fuente que todavía no se han compilado (ver `NOTES.md`).
-- El GX no dibuja geometría todavía: solo estado, clears y copias del EFB (pantalla de carga negra).
+- Para contar draws usar `NWII_FRAMESIG`; para capturas, `SDL_VIDEODRIVER=offscreen NWII_SCREENSHOT=<prefijo>`
+  (nunca abrir una ventana en el escritorio del usuario).
 
 ## Depurar
 
