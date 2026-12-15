@@ -1,0 +1,756 @@
+diff --git a/nWiiRecomp/src/recompiler.cpp b/nWiiRecomp/src/recompiler.cpp
+index 0e7283b..0c4625c 100644
+--- a/nWiiRecomp/src/recompiler.cpp
++++ b/nWiiRecomp/src/recompiler.cpp
+@@ -204,6 +204,10 @@ std::vector<std::string> Recompiler::generate_cpp(uint32_t entry_point) {
+     hout << "void OSFreeToHeap(nwii::runtime::CPUContext& ctx);\n";
+     hout << "void OSGetCurrentThread(nwii::runtime::CPUContext& ctx);\n";
+     hout << "void OSSleepThread(nwii::runtime::CPUContext& ctx);\n";
++    // Every [hle_hooks] handler must be declared too, or a hook to a handler
++    // outside the fixed list above does not compile.
++    for (const auto &[addr, name] : config_.hle_hooks)
++      hout << "void " << name << "(nwii::runtime::CPUContext& ctx);\n";
+     hout << "}\n";
+ 
+     std::set<std::string> emitted_names;
+@@ -573,6 +577,8 @@ std::vector<std::string> Recompiler::generate_cpp(uint32_t entry_point) {
+     out << "void OSFreeToHeap(nwii::runtime::CPUContext& ctx);\n";
+     out << "void OSGetCurrentThread(CPUContext& ctx);\n";
+     out << "void OSSleepThread(CPUContext& ctx);\n";
++    for (const auto &[addr, name] : config_.hle_hooks)
++      out << "void " << name << "(CPUContext& ctx);\n";
+     out << "}\n";
+     for (const auto &[start_addr, func] : analyzer_.get_functions()) {
+       std::string func_name;
+diff --git a/nWiiRuntime/include/runtime/hw/hw.h b/nWiiRuntime/include/runtime/hw/hw.h
+index 53cf3e7..3c01edd 100644
+--- a/nWiiRuntime/include/runtime/hw/hw.h
++++ b/nWiiRuntime/include/runtime/hw/hw.h
+@@ -33,6 +33,11 @@ void di_tick();
+ size_t dsp_audio_pull(int16_t* out, size_t frames);
+ void pe_signal_token(uint32_t token, bool raise_interrupt); 
+ void pe_signal_finish();                                    
++// Lockstep: the parser reports a draw-done with the GPU time (in timebase
++// ticks) its work since the previous draw-done would take; the CPU thread
++// raises the finish interrupt that much later in virtual time.
++void pe_defer_finish(uint64_t gpu_ticks);
++bool pe_take_deferred_finish(uint64_t &gpu_ticks);
+ 
+ void register_pi(MMIODispatcher &dispatcher);
+ 
+diff --git a/nWiiRuntime/src/core/main.cpp b/nWiiRuntime/src/core/main.cpp
+index 5c98276..cdcb2d6 100644
+--- a/nWiiRuntime/src/core/main.cpp
++++ b/nWiiRuntime/src/core/main.cpp
+@@ -20,6 +20,72 @@
+ #include "runtime/gx_state.h"
+ #include "runtime/hw/hw.h"
+ 
++// Lockstep (default; NWII_LOCKSTEP=<n> sets the period): run the GPU in step with the
++// CPU. Normally the host main thread parses the GX FIFO and raises VI and PE
++// interrupts on its own wall-clock schedule, so every run interleaves guest
++// threads differently. In lockstep the CPU thread asks for a frame every
++// <period> guest instructions (default tb_freq / 60, one 60 Hz field of
++// virtual time) and waits while the main thread drains the FIFO; PE interrupts
++// therefore land while the CPU is stopped, and the CPU raises VBlank itself.
++#include <condition_variable>
++#include <mutex>
++namespace nwii::runtime {
++std::mutex g_ls_mx;
++std::condition_variable g_ls_cv;
++bool g_ls_request = false, g_ls_done = false;
++// On by default; NWII_LOCKSTEP=0 goes back to the free-running GPU thread.
++bool lockstep_enabled() {
++  static const bool on = [] {
++    const char *e = std::getenv("NWII_LOCKSTEP");
++    return !(e && *e == '0');
++  }();
++  return on;
++}
++uint64_t lockstep_period(const CPUContext &ctx) {
++  static const uint64_t p = [&]() -> uint64_t {
++    if (!lockstep_enabled()) return 0;
++    const char *e = std::getenv("NWII_LOCKSTEP");
++    uint64_t v = e ? std::strtoull(e, nullptr, 0) : 0;
++    return v > 1 ? v : ctx.tb_freq / 60;
++  }();
++  return p;
++}
++// CPU thread: hand one frame to the main thread and wait for it.
++static double g_ls_wait_s = 0;
++void lockstep_frame(CPUContext &ctx) {
++  auto w0 = std::chrono::steady_clock::now();
++  std::unique_lock<std::mutex> lk(g_ls_mx);
++  g_ls_done = false;
++  g_ls_request = true;
++  g_ls_cv.notify_all();
++  while (!g_ls_done && ctx.is_running)
++    g_ls_cv.wait_for(lk, std::chrono::milliseconds(100));
++  g_ls_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
++  if (std::getenv("NWII_SAMPLE")) {
++    static uint64_t n = 0;
++    static auto t0 = std::chrono::steady_clock::now();
++    if (++n % 300 == 0) {
++      double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++      std::cout << "[Lockstep] frame " << n << " inst=" << ctx.inst_count
++                << " wall=" << s << "s waiting=" << g_ls_wait_s << "s\n";
++    }
++  }
++}
++// Main thread: wait briefly for a request; true if a frame is due.
++static bool lockstep_wait(CPUContext &ctx) {
++  std::unique_lock<std::mutex> lk(g_ls_mx);
++  g_ls_cv.wait_for(lk, std::chrono::milliseconds(20),
++                   [&] { return g_ls_request || !ctx.is_running; });
++  return g_ls_request;
++}
++static void lockstep_finish() {
++  std::lock_guard<std::mutex> lk(g_ls_mx);
++  g_ls_request = false;
++  g_ls_done = true;
++  g_ls_cv.notify_all();
++}
++} // namespace nwii::runtime
++
+ namespace nwii::runtime {
+     namespace hw { extern uint32_t g_vi_top_field_base; }
+ }
+@@ -186,7 +252,9 @@ int main(int argc, char **argv) {
+       }
+       std::cout << "[GL] " << (const char *)glGetString(GL_RENDERER) << " | "
+                 << (const char *)glGetString(GL_VERSION) << std::endl;
+-      SDL_GL_SetSwapInterval(1);
++      // Lockstep hands the GPU one frame per period of virtual time; waiting
++      // for vsync on each of them would cap the guest at the display rate.
++      SDL_GL_SetSwapInterval(nwii::runtime::lockstep_enabled() ? 0 : 1);
+     }
+     
+     glGenFramebuffers(1, &efb_fbo);
+@@ -452,15 +520,21 @@ int main(int argc, char **argv) {
+   if (headless) {
+     
+     uint64_t tick = 0;
++    const bool ls = nwii::runtime::lockstep_period(*ctx) != 0;
+     while (ctx->is_running) {
+-      std::this_thread::sleep_for(std::chrono::milliseconds(16));
++      if (ls) {
++        if (!nwii::runtime::lockstep_wait(*ctx)) continue;
++      } else {
++        std::this_thread::sleep_for(std::chrono::milliseconds(16));
++      }
+ 
+       
+       nwii::runtime::input::InputManager::get().update();
+ 
+       extern void ProcessGXFifo();
+       ProcessGXFifo();
+-      ctx->vblank_pending = true;
++      if (ls) nwii::runtime::lockstep_finish();
++      else ctx->vblank_pending = true;
+       if (std::getenv("NWII_SAMPLE") && (++tick % 60) == 0) {
+         std::cout << "[Sample] pc=0x" << std::hex << ctx->pc << " lr=0x"
+                   << ctx->lr << " msr=0x" << ctx->msr << " r3=0x" << ctx->gpr[3]
+@@ -552,6 +626,7 @@ int main(int argc, char **argv) {
+     unsigned xfb_w = 0, xfb_h = 0;
+     bool quit = false;
+ 
++    const bool ls_win = nwii::runtime::lockstep_period(*ctx) != 0;
+     while (!quit && ctx->is_running) {
+       if (!headless) {
+         SDL_Event e;
+@@ -559,6 +634,7 @@ int main(int argc, char **argv) {
+           if (e.type == SDL_QUIT) quit = true;
+         }
+       }
++      if (ls_win && !nwii::runtime::lockstep_wait(*ctx)) continue;
+ 
+       nwii::runtime::input::InputManager::get().update();
+ 
+@@ -717,7 +793,15 @@ int main(int argc, char **argv) {
+           }
+         }
+ 
+-        SDL_GL_SwapWindow(window);
++        {
++          // In lockstep, show at most ~60 presents per wall-clock second.
++          static auto last_swap = std::chrono::steady_clock::now();
++          auto now = std::chrono::steady_clock::now();
++          if (!ls_win || now - last_swap >= std::chrono::milliseconds(16)) {
++            SDL_GL_SwapWindow(window);
++            last_swap = now;
++          }
++        }
+       }
+ 
+       if (audio_dev > 0) {
+@@ -728,8 +812,12 @@ int main(int argc, char **argv) {
+         }
+       }
+       
+-      ctx->vblank_pending = true;
+-      if (headless) std::this_thread::sleep_for(std::chrono::milliseconds(16));
++      if (ls_win) {
++        nwii::runtime::lockstep_finish();
++      } else {
++        ctx->vblank_pending = true;
++        if (headless) std::this_thread::sleep_for(std::chrono::milliseconds(16));
++      }
+     }
+ 
+     if (!headless) {
+diff --git a/nWiiRuntime/src/core/os_hle_stubs.cpp b/nWiiRuntime/src/core/os_hle_stubs.cpp
+index cf5a9c9..5e39012 100644
+--- a/nWiiRuntime/src/core/os_hle_stubs.cpp
++++ b/nWiiRuntime/src/core/os_hle_stubs.cpp
+@@ -15,7 +15,15 @@ namespace nwii::runtime {
+ uint64_t get_os_time();
+ }
+ 
++namespace nwii::runtime { extern CPUContext *g_ctx_ptr; bool lockstep_enabled(); }
++
++// Microseconds for the AI sample counter, the VI beam position and the DSP.
++// In lockstep (the default) they follow virtual time like the timebase, so a
++// run does not depend on how fast the host happens to be.
+ uint64_t nwii::runtime::get_os_time() {
++  static const bool lockstep = lockstep_enabled();
++  if (lockstep && g_ctx_ptr && g_ctx_ptr->tb_freq)
++    return g_ctx_ptr->inst_count * 1000000ull / g_ctx_ptr->tb_freq;
+   auto now = std::chrono::steady_clock::now();
+   return std::chrono::duration_cast<std::chrono::microseconds>(
+              now.time_since_epoch())
+@@ -49,6 +57,18 @@ void watch_hit(uint32_t addr, uint32_t value, int width) {
+         std::cout << " r" << std::dec << r << "=0x" << std::hex << c->gpr[r];
+       std::cout << " r3=0x" << c->gpr[3] << " r4=0x" << c->gpr[4];
+     }
++    // NWII_WATCH_STACK: the guest call stack, from the r1 back chain.
++    static const bool stack = std::getenv("NWII_WATCH_STACK") != nullptr;
++    if (stack) {
++      std::cout << " stack:";
++      uint32_t sp = c->gpr[1];
++      for (int i = 0; i < 16 && sp >= 0x80000000u && sp < 0x94000000u; ++i) {
++        uint32_t next = c->mmu.read32(sp);
++        if (next < 0x80000000u || next >= 0x94000000u) break;
++        std::cout << " 0x" << c->mmu.read32(next + 4);
++        sp = next;
++      }
++    }
+   }
+   std::cout << std::dec << "\n";
+ }
+diff --git a/nWiiRuntime/src/hle/gx.cpp b/nWiiRuntime/src/hle/gx.cpp
+index 28dcdd3..7133ae9 100644
+--- a/nWiiRuntime/src/hle/gx.cpp
++++ b/nWiiRuntime/src/hle/gx.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++extern "C" { unsigned long long g_dbg_drawdone_seen = 0; unsigned long long g_dbg_drawdone_pushed = 0; }
+ 
+ #include <map>
+ #include "runtime/cpu_context.h"
+@@ -288,7 +290,26 @@ void ProcessGXFifo() {
+ 
+ namespace nwii::runtime {
+ 
++// Lockstep: set when the CPU has written a draw-done (BP 0x45 = ..2) since the
++// last GPU sync, so the CPU syncs at its next check instead of idling a whole
++// frame. Byte matching can also hit vertex data; that only adds a sync.
++std::atomic<bool> g_gpu_kick{false};  // in namespace nwii::runtime
++std::atomic<uint64_t> g_gpu_bytes{0};  // FIFO bytes since the last lockstep sync
++
++static bool g_dbg_in_redirect = false;
+ static inline void wgp_push(uint8_t b) {
++    g_dbg_in_redirect = false;
++    {
++        // ... 0x61 0x45 xx x2 : BP write to register 0x45, draw-done.
++        g_gpu_bytes.fetch_add(1, std::memory_order_relaxed);
++        static uint8_t hist[5] = {};
++        for (int i = 0; i < 4; ++i) hist[i] = hist[i + 1];
++        hist[4] = b;
++        if (hist[0] == 0x61 && hist[1] == 0x45 && (hist[4] & 0xF) == 2) {
++            g_gpu_kick = true;
++            ++::g_dbg_drawdone_pushed;
++        }
++    }
+ 
+     static const char* s_dump_path = std::getenv("NWII_GXDUMP");
+     static const char* s_seg_path = std::getenv("NWII_WGSEG");
+@@ -375,6 +396,15 @@ static bool wgp_redirect(uint8_t b) {
+             last_base = base;
+         }
+     }
++    if (std::getenv("NWII_FIFOTRACE") && !g_dbg_in_redirect) {
++        static int nlog = 0;
++        if (nlog++ < 40)
++            std::cout << "[FIFO] enter redirect base=0x" << std::hex << base << " end=0x" << end
++                      << " wptr=0x" << wptr << " cp_base=0x" << cp_base << " pc=0x"
++                      << (g_ctx_ptr ? g_ctx_ptr->pc : 0) << " lr=0x" << (g_ctx_ptr ? g_ctx_ptr->lr : 0)
++                      << std::dec << "\n";
++    }
++    g_dbg_in_redirect = true;
+     nwii::runtime::g_mmu->write8(0x80000000u | (wptr & 0x01FFFFFFu), b);
+     wptr += 1;
+     if ((wptr & 0x03FFFFFF) > (end & 0x03FFFFFF))
+diff --git a/nWiiRuntime/src/hle/gx/fifo_parser.cpp b/nWiiRuntime/src/hle/gx/fifo_parser.cpp
+index f05651c..c77d57a 100644
+--- a/nWiiRuntime/src/hle/gx/fifo_parser.cpp
++++ b/nWiiRuntime/src/hle/gx/fifo_parser.cpp
+@@ -1,3 +1,5 @@
++namespace nwii::runtime { bool lockstep_enabled(); }
++extern "C" unsigned long long g_dbg_drawdone_seen;
+ #include <iostream>
+ #include <vector>
+ #include "runtime/gx/fifo_parser.h"
+@@ -60,12 +62,24 @@ namespace {
+ 
+     void ApplyBPRegisterImpl(uint8_t reg, uint32_t val);
+ 
++    // Modelled GPU time (timebase ticks) since the last draw-done, for lockstep.
++    static uint64_t g_gpu_cost_ticks = 0;
++
+     void ParseBP(uint8_t reg, uint32_t val) {
+ 
+         
+         
+         if (reg == 0x45 && (val & 0xF) == 2) {
+-            nwii::runtime::hw::pe_signal_finish();
++            ++g_dbg_drawdone_seen;
++            // In lockstep, the finish waits for the modelled GPU time of the
++            // work queued since the last draw-done (see g_gpu_cost_ticks).
++            static const bool lockstep = nwii::runtime::lockstep_enabled();
++            if (lockstep) {
++                nwii::runtime::hw::pe_defer_finish(g_gpu_cost_ticks);
++                g_gpu_cost_ticks = 0;
++            } else {
++                nwii::runtime::hw::pe_signal_finish();
++            }
+         } else if (reg == 0x47) {
+             nwii::runtime::hw::pe_signal_token(val & 0xFFFF, false);
+         } else if (reg == 0x48) {
+@@ -199,6 +213,8 @@ namespace {
+         } else if (reg == 0x4D) { 
+             g_state.efbCopyStride = (val & 0x3FF) << 5;
+         } else if (reg == 0x52) { 
++            // GPU time of the copy: about 16 pixels per timebase tick.
++            g_gpu_cost_ticks += (uint64_t)g_state.efbW * g_state.efbH / 16;
+ 
+             if (gx_trace()) {
+                 printf("[GXTRACE] BP 0x52 PE_COPY_EXECUTE val=0x%08X (bit14=%d bit11=%d)\n",
+@@ -218,7 +234,14 @@ namespace {
+             if (val & 0x800) {
+                 g_state.pe_clear_pending = true;
+             }
+-            nwii::runtime::hw::pe_signal_finish();
++            // Real hardware raises PE finish only for a draw-done (BP 0x45),
++            // never for an EFB copy. A finish here woke GXDrawDone and ran the
++            // game's draw-done callback before the GPU had reached its draw-done.
++            // The free-running mode (NWII_LOCKSTEP=0) still depends on it, so it
++            // keeps it; NWII_COPY_FINISH=1 forces it in lockstep too.
++            static const bool copy_finish = std::getenv("NWII_COPY_FINISH") != nullptr ||
++                                            !nwii::runtime::lockstep_enabled();
++            if (copy_finish) nwii::runtime::hw::pe_signal_finish();
+         }
+     }
+ 
+@@ -1064,6 +1087,8 @@ static void ParseStream(const std::vector<uint8_t>& fifo, size_t& offset, std::v
+             GXCommand c;
+             c.type = GXCommandType::DrawPrimitive;
+             c.prim_type = cmd & 0xF8;
++            // GPU time of a draw: setup plus vertices; fill is not known here.
++            g_gpu_cost_ticks += 200 + (uint64_t)vtx_count * 20;
+             c.raw = std::make_shared<DrawRaw>();
+             c.raw->vat = vat;
+             c.raw->defPosMtxIdx = g_state.defPosMtxIdx;
+diff --git a/nWiiRuntime/src/hle/ios.cpp b/nWiiRuntime/src/hle/ios.cpp
+index 6318e8a..8d83f5d 100644
+--- a/nWiiRuntime/src/hle/ios.cpp
++++ b/nWiiRuntime/src/hle/ios.cpp
+@@ -1,3 +1,6 @@
++#include <atomic>
++extern "C" unsigned long long g_dbg_drawdone_seen;
++extern "C" unsigned long long g_dbg_drawdone_pushed;
+ #include "runtime/platform/platform.h"
+ #include "runtime/config.h"
+ #include "runtime/cpu_context.h"
+@@ -791,6 +794,8 @@ static bool hle_load_context_from_guest(CPUContext &ctx) {
+   }
+   ctx.pc = ctx.mmu.read32(c + 0x198);  
+   ctx.msr = ctx.mmu.read32(c + 0x19C); 
++  // Its FPRs are in the registers now (see hle_sync_fpu_owner).
++  ctx.mmu.write32(0x800000D8, c);
+ 
+   
+ 
+@@ -800,8 +805,53 @@ static bool hle_load_context_from_guest(CPUContext &ctx) {
+ }
+ 
+ int g_trace_after_dec = 0;
++uint64_t lockstep_period(const CPUContext &ctx);
++void lockstep_frame(CPUContext &ctx);
++extern std::atomic<bool> g_gpu_kick;
++extern std::atomic<uint64_t> g_gpu_bytes;
++
++// Thread that was current when the last interrupt was dispatched.
++static uint32_t g_dispatch_thread = 0;
++
++// The OS switches FPU state lazily: OSLoadContext never loads FPRs and
++// OSSetCurrentContext clears MSR[FP] unless the new context already owns the
++// FPU (OS_CURRENT_FPU_CONTEXT, 0x800000D8). The first FP instruction then takes
++// an FP-unavailable exception, whose handler saves the FPRs into the old owner
++// and loads the new one. Recompiled code never raises that exception, so every
++// thread shared one set of FPRs: a thread switched in the middle of a float
++// computation came back to another thread's values (GHashSet sizes computed
++// from log() turned into 0, and Scaleform hash tables looped forever). Do the
++// same swap eagerly, before the new context runs any instruction.
++static void hle_sync_fpu_owner(CPUContext &ctx) {
++  const uint32_t cur = ctx.mmu.read32(0x800000D4);
++  const uint32_t owner = ctx.mmu.read32(0x800000D8);
++  if (cur == owner || cur < 0x80000000u || cur >= 0x94000000u) return;
++  if (owner >= 0x80000000u && owner < 0x94000000u) {
++    for (int i = 0; i < 32; i++) {
++      uint64_t d;
++      std::memcpy(&d, &ctx.fpr[i], 8);
++      ctx.mmu.write64(owner + 0x90 + i * 8, d);
++      std::memcpy(&d, &ctx.ps1[i], 8);
++      ctx.mmu.write64(owner + 0x1C8 + i * 8, d);
++    }
++    ctx.mmu.write32(owner + 0x194, ctx.fpscr);
++    ctx.mmu.write16(owner + 0x1A2, ctx.mmu.read16(owner + 0x1A2) | 0x0001);  // FPSAVED
++  }
++  if (ctx.mmu.read16(cur + 0x1A2) & 0x0001) {
++    for (int i = 0; i < 32; i++) {
++      uint64_t d = ctx.mmu.read64(cur + 0x90 + i * 8);
++      std::memcpy(&ctx.fpr[i], &d, 8);
++      d = ctx.mmu.read64(cur + 0x1C8 + i * 8);
++      std::memcpy(&ctx.ps1[i], &d, 8);
++    }
++    ctx.fpscr = ctx.mmu.read32(cur + 0x194);
++  }
++  ctx.mmu.write32(0x800000D8, cur);
++}
+ 
+ bool process_pending_callbacks(CPUContext &ctx) {
++  static const bool fpu_sync = std::getenv("NWII_NO_FPU_SYNC") == nullptr;
++  if (fpu_sync) hle_sync_fpu_owner(ctx);
+ if (ctx.pc == 0x8050E604) {
+     static int spin_dbg = 0;
+     if (spin_dbg++ < 20 && std::getenv("NWII_SAMPLE")) {
+@@ -965,7 +1015,14 @@ if (ctx.pc == 0x8050E604) {
+     ctx.ext_resched_pending = false;
+     if (ctx.dispatch_saved_ctx) {
+       uint32_t current_thread = ctx.mmu.read32(0x800000E4);
+-      if (current_thread != 0 && current_thread != ctx.dispatch_saved_ctx) {
++      // Follow a thread switch only if the interrupted context was that
++      // thread's own (an OSThread starts with its OSContext). When the
++      // interrupt landed inside an exception context, such as the stack
++      // context DecrementerExceptionCallback runs alarm handlers in, jumping
++      // to the thread abandoned that callback before its OSEnableScheduler:
++      // the scheduler stayed disabled and the next GXDrawDone hung for good.
++      const bool was_thread_ctx = (ctx.dispatch_saved_ctx == g_dispatch_thread);
++      if (was_thread_ctx && current_thread != 0 && current_thread != ctx.dispatch_saved_ctx) {
+         ctx.mmu.write32(0x800000D4, current_thread);
+       } else {
+         ctx.mmu.write32(0x800000D4, ctx.dispatch_saved_ctx);
+@@ -1091,6 +1148,70 @@ if (ctx.pc == 0x8050E604) {
+   
+   nwii::runtime::hw::di_tick();
+ 
++  // Debug (NWII_SAMPLE): GXDrawDone wait loop vs draw-dones the parser saw.
++  if (ctx.pc == 0x80553E04 && std::getenv("NWII_SAMPLE")) {
++    static uint64_t n = 0; static uint64_t last_seen = ~0ull;
++    if (g_dbg_drawdone_seen != last_seen || (++n % 100000) == 0) {
++      std::cout << "[DrawDone] waiting, pushed " << g_dbg_drawdone_pushed << " parser saw " << g_dbg_drawdone_seen
++                << " flag=" << (int)ctx.mmu.read8(ctx.gpr[13] - 22792)
++                << " inst=" << ctx.inst_count << std::hex << " intsr=0x" << nwii::runtime::hw::pi_intsr
++                << " intmr=0x" << nwii::runtime::hw::pi_intmr << " msr=0x" << ctx.msr
++                << " in_cb=" << ctx.in_callback << " cur=0x" << ctx.mmu.read32(0x800000E4) << " schedlock=" << std::dec << (int32_t)ctx.mmu.read32(ctx.gpr[13] - 22416)
++                << " runq=0x" << std::hex << ctx.mmu.read32(ctx.gpr[13] - 22408) << std::dec << "\n";
++      last_seen = g_dbg_drawdone_seen;
++      if ((int32_t)ctx.mmu.read32(ctx.gpr[13] - 22416) > 0) {
++        static int st = 0;
++        if (st++ < 2) {
++          std::cout << "[DrawDone] schedlock>0 stack:";
++          uint32_t sp = ctx.gpr[1];
++          for (int i = 0; i < 18 && sp >= 0x80000000u && sp < 0x94000000u; ++i) {
++            uint32_t nx = ctx.mmu.read32(sp);
++            if (nx < 0x80000000u || nx >= 0x94000000u) break;
++            std::cout << " 0x" << std::hex << ctx.mmu.read32(nx + 4) << std::dec;
++            sp = nx;
++          }
++          std::cout << "\n";
++        }
++      }
++    }
++  }
++
++  // Lockstep (see main.cpp): one frame every period of virtual time.
++  if (const uint64_t ls_period = lockstep_period(ctx)) {
++    static uint64_t ls_next = 0;
++    static uint64_t g_gpu_sync_inst = 0;
++    if (ctx.inst_count >= ls_next) {
++      ls_next = ctx.inst_count + ls_period;
++      g_gpu_kick = false;
++      g_gpu_bytes = 0;
++      g_gpu_sync_inst = ctx.inst_count;
++      lockstep_frame(ctx);
++      ctx.vblank_pending = true;
++    } else if (g_gpu_kick) {
++      // A draw-done is in the FIFO: let the parser reach it now. The time the
++      // GPU would need is modelled by the parser, which defers the finish
++      // interrupt by it (pe_defer_finish). Finishing instantly kept the thread
++      // in GXDrawDone from ever sleeping, so the game's lower-priority loader
++      // starved; a fixed delay broke GXDrawDone called with the scheduler
++      // disabled, which only returns if an idle GPU finishes right away.
++      g_gpu_kick = false;
++      g_gpu_bytes = 0;
++      g_gpu_sync_inst = ctx.inst_count;
++      lockstep_frame(ctx);
++    }
++    // Finish interrupts the parser deferred by the modelled GPU time.
++    {
++      static uint64_t finish_due = 0;
++      uint64_t ticks = 0;
++      if (nwii::runtime::hw::pe_take_deferred_finish(ticks))
++        finish_due = ctx.inst_count + ticks;
++      if (finish_due && ctx.inst_count >= finish_due) {
++        finish_due = 0;
++        nwii::runtime::hw::pe_signal_finish();
++      }
++    }
++  }
++
+   if (ctx.vblank_pending) {
+       static int vb_dbg = 0;
+       vb_dbg++;
+@@ -1271,6 +1392,7 @@ if (ctx.pc == 0x8050E604) {
+       if (dec_handler != 0 && dec_handler != 0xFFFFFFFF && current_ctx != 0) {
+           hle_save_context_to_guest(ctx, current_ctx);
+           ctx.dispatch_saved_ctx = current_ctx;
++          g_dispatch_thread = ctx.mmu.read32(0x800000E4);
+           ctx.srr0 = ctx.pc;
+           ctx.srr1 = ctx.msr;
+           ctx.msr &= ~0x8000;
+@@ -1497,6 +1619,7 @@ if (ctx.pc == 0x8050E604) {
+                           nwii::runtime::hw::pi_intsr &= ~bit_to_clear;
+                           hle_save_context_to_guest(ctx, current_ctx);
+                           ctx.dispatch_saved_ctx = current_ctx;
++          g_dispatch_thread = ctx.mmu.read32(0x800000E4);
+                           ctx.srr0 = ctx.pc;
+                           ctx.srr1 = ctx.msr;
+                           ctx.msr &= ~0x8000u; 
+@@ -1583,6 +1706,7 @@ if (ctx.pc == 0x8050E604) {
+ 
+     hle_save_context_to_guest(ctx, current_ctx);
+     ctx.dispatch_saved_ctx = current_ctx;
++          g_dispatch_thread = ctx.mmu.read32(0x800000E4);
+ 
+     ctx.srr0 = ctx.pc;
+     ctx.srr1 = ctx.msr;
+diff --git a/nWiiRuntime/src/hle/pad.cpp b/nWiiRuntime/src/hle/pad.cpp
+index 5e9582c..b7f0381 100644
+--- a/nWiiRuntime/src/hle/pad.cpp
++++ b/nWiiRuntime/src/hle/pad.cpp
+@@ -1,9 +1,15 @@
+ #include "runtime/cpu_context.h"
+ #include "input/input_manager.h"
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ 
+ using namespace nwii::runtime;
+ using namespace nwii::runtime::input;
+ 
++namespace nwii::runtime { uint64_t lockstep_period(const CPUContext &ctx); }
++
+ extern "C" {
+ 
+ void PADInit(CPUContext& ctx) {}
+@@ -45,47 +51,109 @@ void WPADRead(CPUContext& ctx) {
+     ctx.gpr[3] = 0; 
+ }
+ 
++// NWII_PRESS=<from>-<to>=<hex mask>,... holds Wii Remote buttons during
++// wall-clock seconds since the first read, for headless runs. Example:
++// NWII_PRESS=40-41=0800,60-61=0010 presses A at 40 s and + at 60 s.
++static uint32_t scripted_buttons(const CPUContext &ctx) {
++    static const char *env = std::getenv("NWII_PRESS");
++    if (!env) return 0;
++    static const auto t0 = std::chrono::steady_clock::now();
++    static const uint64_t i0 = ctx.inst_count;
++    // In lockstep, count virtual seconds so a scripted run replays exactly.
++    double t = nwii::runtime::lockstep_period(ctx)
++        ? (double)(ctx.inst_count - i0) / (double)ctx.tb_freq
++        : std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++    uint32_t mask = 0;
++    for (const char *p = env; *p;) {
++        double a = 0, b = 0; unsigned m = 0;
++        if (std::sscanf(p, "%lf-%lf=%x", &a, &b, &m) == 3 && t >= a && t < b) mask |= m;
++        const char *c = std::strchr(p, ',');
++        if (!c) break;
++        p = c + 1;
++    }
++    return mask;
++}
++
++static void write_f32(CPUContext& ctx, uint32_t a, float f) {
++    uint32_t u; std::memcpy(&u, &f, 4); ctx.mmu.write32(a, u);
++}
++
++// KPADRead(s32 chan, KPADStatus samples[], u32 length) -> number of samples.
++// Fills the newest sample with a Wii Remote + Nunchuk. Offsets follow the
++// RVL SDK KPADStatus: hold/trig/release, acc, pos (IR pointer), then
++// dev_type, wpad_err, dpd_valid_fg, data_format and the Nunchuk ex_status.
++// NWII_KPAD_COST=<n>: charge n guest instructions per call. The native
++// handler runs none, and that shifts every later interrupt in virtual time.
++static uint64_t env_cost(const char *name) {
++    const char *v = std::getenv(name);
++    return v ? std::strtoull(v, nullptr, 0) : 0;
++}
++
+ void KPADRead(CPUContext& ctx) {
++    static const uint64_t cost = env_cost("NWII_KPAD_COST");
++    ctx.inst_count += cost;
+     int32_t chan = (int32_t)ctx.gpr[3];
+-    uint32_t data_array_ptr = ctx.gpr[4];
++    uint32_t s = ctx.gpr[4];
+     uint32_t length = ctx.gpr[5];
+-
+     int read_count = 0;
+-    if (chan >= 0 && chan < 4 && data_array_ptr != 0 && length > 0) {
+-        WiimoteState state = InputManager::get().get_wiimote_state(chan);
+-
+-        if (state.err == 0) {
+-
+-            
+-
+-            
+-
+-            
+-            static uint32_t prev_buttons[4] = {};
+-            uint32_t hold    = state.buttons;
+-            uint32_t trigger = hold & ~prev_buttons[chan];  
+-            uint32_t release = ~hold & prev_buttons[chan];  
+-            prev_buttons[chan] = hold;
+-
+-            ctx.mmu.write32(data_array_ptr + 0x00, hold);
+-            ctx.mmu.write32(data_array_ptr + 0x04, trigger);
+-            ctx.mmu.write32(data_array_ptr + 0x08, release);
+-            
+-            ctx.mmu.write32(data_array_ptr + 0x0C, 0);
+-            ctx.mmu.write32(data_array_ptr + 0x10, 0);
+-            ctx.mmu.write32(data_array_ptr + 0x14, 0);
+-            
+-            for (int b = 0x18; b < 0x48; b += 4)
+-                ctx.mmu.write32(data_array_ptr + b, 0);
+-            
+-            ctx.mmu.write32(data_array_ptr + 0x48, 0);
+-            
+-            ctx.mmu.write32(data_array_ptr + 0x4C, 0);
+-
+-            read_count = 1;
+-        }
++    // NWII_NO_WIIMOTE: report no controller at all, as before these handlers.
++    static const bool no_mote = std::getenv("NWII_NO_WIIMOTE") != nullptr;
++    if (!no_mote && chan == 0 && s != 0 && length > 0) {
++        WiimoteState w = InputManager::get().get_wiimote_state(0);
++        GameCubePadState g = InputManager::get().get_gcpad_state(0);
++        static uint32_t prev = 0;
++        uint32_t hold = (w.err == 0 ? w.buttons : 0) | scripted_buttons(ctx);
++        uint32_t trig = hold & ~prev, release = ~hold & prev;
++        // NWII_LOG_INPUT: log the first reads and every button change, so a
++        // headless run shows whether the game polls and what it was given.
++        static const bool log_input = std::getenv("NWII_LOG_INPUT") != nullptr;
++        static uint64_t reads = 0;
++        if (log_input && (++reads <= 3 || hold != prev || reads % 10000 == 0))
++            std::fprintf(stderr, "[KPAD] read #%llu hold=%04x trig=%04x lr=%08x\n",
++                         (unsigned long long)reads, hold, trig, ctx.lr);
++        prev = hold;
++        for (uint32_t b = 0; b < 0x84; b += 4) ctx.mmu.write32(s + b, 0);
++        ctx.mmu.write32(s + 0x00, hold);
++        ctx.mmu.write32(s + 0x04, trig);
++        ctx.mmu.write32(s + 0x08, release);
++        write_f32(ctx, s + 0x0C, 0.0f);   // acc: held level, pointing at the screen
++        write_f32(ctx, s + 0x10, -1.0f);
++        write_f32(ctx, s + 0x14, 0.0f);
++        write_f32(ctx, s + 0x18, 1.0f);   // acc_value
++        float px = w.ir_x * 2.0f - 1.0f, py = w.ir_y * 2.0f - 1.0f;
++        write_f32(ctx, s + 0x20, px);     // pos
++        write_f32(ctx, s + 0x24, py);
++        write_f32(ctx, s + 0x34, 1.0f);   // horizon
++        write_f32(ctx, s + 0x48, 1.0f);   // dist
++        ctx.mmu.write8(s + 0x5C, 1);      // dev_type: WPAD_DEV_FREESTYLE (Nunchuk)
++        ctx.mmu.write8(s + 0x5D, 0);      // wpad_err: WPAD_ERR_NONE
++        ctx.mmu.write8(s + 0x5E, 2);      // dpd_valid_fg: both IR points seen
++        ctx.mmu.write8(s + 0x5F, 3);      // data_format: WPAD_FMT_FREESTYLE_ACC_DPD
++        write_f32(ctx, s + 0x60, g.stick_x / 127.0f);  // ex_status.fs.stick
++        write_f32(ctx, s + 0x64, g.stick_y / 127.0f);
++        write_f32(ctx, s + 0x6C, -1.0f);  // ex_status.fs.acc
++        write_f32(ctx, s + 0x74, 1.0f);   // ex_status.fs.acc_value
++        read_count = 1;
+     }
+     ctx.gpr[3] = read_count;
+ }
+ 
++// WPADProbe(s32 chan, u32 *type): one Wii Remote with a Nunchuk on channel 0.
++void WPADProbe(CPUContext& ctx) {
++    static const uint64_t cost = env_cost("NWII_WPAD_COST");
++    ctx.inst_count += cost;
++    int32_t chan = (int32_t)ctx.gpr[3];
++    static const bool log_input = std::getenv("NWII_LOG_INPUT") != nullptr;
++    static uint64_t probes = 0;
++    if (log_input && (++probes <= 3 || probes % 10000 == 0))
++        std::fprintf(stderr, "[WPAD] probe #%llu chan=%d\n", (unsigned long long)probes, chan);
++    uint32_t type_ptr = ctx.gpr[4];
++    if (chan == 0 && !std::getenv("NWII_NO_WIIMOTE")) {
++        if (type_ptr) ctx.mmu.write32(type_ptr, 1);  // WPAD_DEV_FREESTYLE
++        ctx.gpr[3] = 0;                              // WPAD_ERR_NONE
++    } else {
++        ctx.gpr[3] = (uint32_t)-1;                   // WPAD_ERR_NO_CONTROLLER
++    }
++}
++
+ } 
+diff --git a/nWiiRuntime/src/hw/hw_pe.cpp b/nWiiRuntime/src/hw/hw_pe.cpp
+index 6a6ca2b..e0fae24 100644
+--- a/nWiiRuntime/src/hw/hw_pe.cpp
++++ b/nWiiRuntime/src/hw/hw_pe.cpp
+@@ -78,6 +78,18 @@ void pe_signal_token(uint32_t token, bool raise_interrupt) {
+     }
+ }
+ 
++static std::atomic<bool> g_finish_deferred{false};
++static std::atomic<uint64_t> g_finish_ticks{0};
++void pe_defer_finish(uint64_t gpu_ticks) {
++    g_finish_ticks.fetch_add(gpu_ticks);
++    g_finish_deferred = true;
++}
++bool pe_take_deferred_finish(uint64_t &gpu_ticks) {
++    if (!g_finish_deferred.exchange(false)) return false;
++    gpu_ticks = g_finish_ticks.exchange(0);
++    return true;
++}
++
+ void pe_signal_finish() {
+     static int n = 0;
+     if (n++ < 6)
+diff --git a/nWiiRuntime/src/input/sources/mouse_keyboard_source.cpp b/nWiiRuntime/src/input/sources/mouse_keyboard_source.cpp
+index 53581f4..cda3145 100644
+--- a/nWiiRuntime/src/input/sources/mouse_keyboard_source.cpp
++++ b/nWiiRuntime/src/input/sources/mouse_keyboard_source.cpp
+@@ -26,6 +26,16 @@ void MouseKeyboardSource::update(GameCubePadState pads[4], WiimoteState motes[4]
+     if (keys[SDL_SCANCODE_DOWN]) motes[0].buttons |= 0x0004; 
+     if (keys[SDL_SCANCODE_LEFT]) motes[0].buttons |= 0x0001; 
+     if (keys[SDL_SCANCODE_RIGHT]) motes[0].buttons |= 0x0002; 
++    // Wii Remote buttons on the keyboard: Z = A, X = B, C/V = Nunchuk C/Z,
++    // 1/2 = 1/2, + (Return) above, - (Minus), H = Home.
++    if (keys[SDL_SCANCODE_Z]) motes[0].buttons |= 0x0800;
++    if (keys[SDL_SCANCODE_X]) motes[0].buttons |= 0x0400;
++    if (keys[SDL_SCANCODE_C]) motes[0].buttons |= 0x4000;
++    if (keys[SDL_SCANCODE_V]) motes[0].buttons |= 0x2000;
++    if (keys[SDL_SCANCODE_1]) motes[0].buttons |= 0x0200;
++    if (keys[SDL_SCANCODE_2]) motes[0].buttons |= 0x0100;
++    if (keys[SDL_SCANCODE_MINUS]) motes[0].buttons |= 0x1000;
++    if (keys[SDL_SCANCODE_H]) motes[0].buttons |= 0x8000;
+ 
+     pads[0].err = 0; 
+     if (keys[SDL_SCANCODE_SPACE]) pads[0].buttons |= 0x0100;
