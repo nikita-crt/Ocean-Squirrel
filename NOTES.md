@@ -3,6 +3,63 @@
 Notas de sesión, de la más reciente a la más vieja. Las direcciones son del `main.dol` de `R8IE78`.
 Los nombres de funciones vienen de `ToS-Decomp-Wii/config/R8IE78/symbols.txt`.
 
+## Sesión 2026-12-15 (madrugada): la tabla hash, lockstep y FPU
+
+- **Cuelgue de la tabla hash** (`GHashSetBase::add`, ~40 s, la mitad de las corridas). No venía de los
+  fixes de FP: un build sin ellos colgaba igual (siguen aprobados; se restauran en la próxima regeneración).
+- **Lockstep** (`main.cpp`, ahora por defecto; `NWII_LOCKSTEP=0` lo apaga): la GPU avanza con el reloj
+  virtual (instrucciones), el hilo principal ya no pone `vblank_pending` y `get_os_time()` sigue a
+  `inst_count`. Con eso el cuelgue salía siempre en el mismo punto (710 lecturas DI).
+- `NWII_WATCH` + `NWII_WATCH_STACK` (nuevo, backtrace por la cadena de `r1`) sobre la tabla: `setRawCapacity(8)`
+  la reserva y escribe `SizeMask=0xFFFFFFFF` en la misma llamada → el `log()` en float daba basura.
+  **Causa: FPRs compartidos entre hilos.** El OS cambia el FPU de forma perezosa (OSLoadContext no hace `lfd`,
+  OSSetCurrentContext limpia MSR[FP] y la excepción FP-unavailable intercambia FPRs); el código recompilado nunca
+  atrapa. **Fix:** `hle_sync_fpu_owner()` al inicio de `process_pending_callbacks`: si el contexto actual
+  (`0x800000D4`) ≠ dueño del FPU (`0x800000D8`), guarda fpr/ps1/fpscr en el dueño (+0x90/+0x1C8/+0x194,
+  marca FPSAVED en +0x1A2), carga del actual si tiene FPSAVED y lo hace dueño. `NWII_NO_FPU_SYNC` lo apaga.
+- Después, dos atascos más:
+  - **Loader con prioridad 21 sin CPU:** terminar cada draw-done al instante dejaba a `GXDrawDone` sin dormir.
+    Ahora el parser estima el tiempo de GPU (200 + 20/vértice por draw, píxeles/16 por copia EFB) y el
+    finish se entrega ese tiempo después en tiempo virtual (`pe_defer_finish` / `pe_take_deferred_finish`).
+  - **Scheduler deshabilitado para siempre:** al volver de un handler, el runtime seguía el cambio de hilo
+    aunque lo interrumpido fuera `DecrementerExceptionCallback` (que corre con su contexto de pila), así que
+    nunca llegaba a su `OSEnableScheduler` (lock en `r13-22416` = `0x8081C190`). El siguiente `GXDrawDone`
+    esperaba con schedlock=1 y EE apagado. **Fix:** seguir el cambio solo si el contexto interrumpido era el
+    del hilo (`g_dispatch_thread`).
+- Resultado: corridas idénticas, 800+ lecturas DI, pantalla legal y video Bink de la intro (`iFMVPlay`).
+- **Velocidad:** ~30 M instr/s con lockstep, ~36 M sin él (`-O1`). La espera del lockstep es poca (6 de 76 s):
+  el límite es la CPU. El video avanza ~1 frame/s y sus frames salen como bloques planos.
+- **Botón A:** con `NWII_PRESS`, A activa un botón de Scaleform → `PlayMotionPlusVideo` →
+  `OSExecl("/sys/mpls_movie/player.dol")` (otro ejecutable, no recompilado) → `__OSShutdownDevices` →
+  cuelgue en `__VISendI2CData`. Que haya un botón activo sugiere que ya estamos en la UI.
+- El copy-finish de EFB (`pe_signal_finish` en BP 0x52) queda solo en modo libre; `NWII_COPY_FINISH=1` lo fuerza.
+- Parches: `0003-lockstep-fpu-sync-input-hle.diff` (lockstep, FPU, input HLE, hooks, PE). La serie
+  0001–0003 aplica sobre `595f176` y reproduce exactamente el runtime compilado.
+
+## Investigación: otros proyectos de recomp de Wii y Ocean Crab
+
+Hecha el 2026-12-15. Todo lo GPL se usa solo como referencia de comportamiento, sin copiar código.
+
+| Proyecto | Licencia | Qué nos sirve |
+|---|---|---|
+| [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCrab) (PSP, mismo juego) | MIT | Saltar Bink en headless (`190f8d3`, luego un Movie falso "completo" en `faef3e8`, `PSPRECOMP_SKIP_BIK`) fue lo que lo llevó al **menú**; Bink nativo vino meses después. `PSPRECOMP_INPUT_RECORD/REPLAY` (`60d683f`). `-march=native`: 10.2 → 7.2 ms por frame; fast paths de producción −30 %. Código en ~20 unidades a `-O2`. Savedata falso para que los diálogos terminen. |
+| [mstan/gcnlle](https://github.com/mstan/gcnlle) (IPL de GameCube, LLE) | GPL-3.0 | Modela la excepción FP-unavailable (vector 0x800): MSR[FP] controla cada instrucción FP, así que el trap del FPU perezoso dispara como en hardware. Es la versión fiel de `hle_sync_fpu_owner`. También arreglaron una interrupción de audio que pisaba FPRs vivos con paired singles: revisar si nuestro despacho de interrupciones guarda FPRs. Build `x86-64-v3`, PGO +5.8 %. |
+| [Wiicompiled](https://github.com/patchzyy/wiicompiled) (Mario Kart Wii) | GPL-3.0 | Build `x86-64-v3` con LLVM; Wii Remote real por Bluetooth. Base de [NSMB-Wii-Recompilation](https://github.com/WitherBlitz/NSMB-Wii-Recompilation). |
+| [wii-recomp](https://github.com/SirWinstonChurchillTheFirst/wii-recomp) | GPL-3.0+ | Corre el OS de Nintendo casi sin cambios (LLE) con IOS nativo. "Lanzar un juego" reinicia con el código nuevo, como la Wii: idea para `OSExecl`. Build en dos niveles (primero todo optimizado, luego solo recompila lo caliente medido al jugar). |
+| [WiindowsPlay](https://github.com/SNO2207/WiindowsPlay) (Wii Play) | sin licencia | Solo ideas: AX en HLE, Wii Remote desde mouse/teclado. No usar su código. |
+| [sp00nznet/ww](https://github.com/sp00nznet/ww) (Wind Waker) | MIT | Reaplica las ediciones a mano del código generado con `tools/patches.py` (como nuestros `patches/`). `VIWaitForRetrace` en HLE a 60 Hz, sin interrupciones. |
+| [DolRecomp](https://github.com/ExpansionPak/DolRecomp), [powerpc-recomp-core](https://github.com/RetroPortingToolKit/powerpc-recomp-core) | GPL-3.0 | Recompiladores base (solo CPU). |
+
+**Plan que sale de esto** (en orden):
+
+1. `NWII_INPUT_RECORD` / `NWII_INPUT_REPLAY` (solo runtime): jugar una vez en ventana y reproducir en headless;
+   con lockstep la reproducción es exacta.
+2. Una regeneración (~48 min) con `[hle_hooks]` para `iFMVPlay` (saltar videos, opcional con `NWII_SKIP_FMV`)
+   y `OSExecl` (volver en vez de apagar), más los fixes de FP aprobados.
+3. Velocidad: `-march=native` (solo CMake), luego dividir `output.cpp` en unidades para `-O2` (cambio del
+   recompilador: pedir OK).
+4. Corrección: modelar FP-unavailable en el recompilador (como gcnlle) y quitar `hle_sync_fpu_owner`.
+
 ## Sesión 2026-12-14 (noche): alarmas, pantalla legal e input
 
 - Las corridas no eran deterministas: 9, 13 o 25 lecturas DI con el mismo binario. Todos los hilos menos

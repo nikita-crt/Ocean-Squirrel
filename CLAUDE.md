@@ -70,17 +70,20 @@ Al regenerar, `nwiirecomp` sobrescribe esa copia y `CMakeLists.txt` (y quita
 5. **Co-op**: local en pantalla dividida, después online con un mundo compartido.
 6. **Plataformas**: un launcher que compile el juego desde el disco del usuario (AppImage, Windows).
 
-## Estado actual (2026-12-14)
+## Estado actual (2026-12-15)
 
 - Pasa el init de OS, IOS, AI, DSP/AX y WPAD (forzado), y arranca los hilos del motor.
 - **Lee el disco** (fix del acarreo) y **dibuja sus primeros frames**: un fundido negro → blanco → negro
   hecho con geometría GX (fix del `sc` que atendía interrupciones con un PC viejo).
 - Con el fix del decrementer (las alarmas no disparaban) carga cientos de archivos y **dibuja la pantalla legal**;
   luego Scaleform y la intro se repite (*attract loop*).
-- Bloqueo: **input**. Sin HLE de Bluetooth no llega nada del Wii Remote; se enganchan `KPADRead`/`WPADProbe`
-  con `[hle_hooks]` (en compilación). En headless: `NWII_PRESS=<desde>-<hasta>=<máscara hex>`.
+- Input: `KPADRead`/`WPADProbe` en HLE con `[hle_hooks]`. En headless: `NWII_PRESS=<desde>-<hasta>=<máscara hex>`.
+- **Lockstep por defecto** (GPU en el reloj virtual; `NWII_LOCKSTEP=0` lo apaga) y sincronización del FPU
+  perezoso (`hle_sync_fpu_owner`): se fue el cuelgue de la tabla hash y las corridas son idénticas.
+- Bloqueo: **velocidad** (~30 M instr/s, `-O1`; el video Bink va a ~1 frame/s), frames Bink como bloques, y
+  A en la UI lanza `OSExecl("/sys/mpls_movie/player.dol")`, que cuelga. Plan en `NOTES.md` (investigación).
 - La auditoría del recompilador (2026-12-14) arregló `andis.`, `ps_res`/`ps_rsqrte`, `mulli` y `divw`.
-  Hay fixes de punto flotante escritos en el código fuente que todavía no se han compilado (ver `NOTES.md`).
+  Los fixes de punto flotante están aprobados y probados inocentes; se restauran en la próxima regeneración.
 - Para contar draws usar `NWII_FRAMESIG`; para capturas, `SDL_VIDEODRIVER=offscreen NWII_SCREENSHOT=<prefijo>`
   (nunca abrir una ventana en el escritorio del usuario).
 

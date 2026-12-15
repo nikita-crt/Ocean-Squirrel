@@ -7,7 +7,7 @@
 **SpongeBob's Truth or Square** (Wii · `R8IE78`), running natively on PC.<br>
 The game's PowerPC code is translated to C++ ahead of time and compiled for your CPU. No emulator, no JIT.
 
-![Status](https://img.shields.io/badge/status-title%20screen%20loop-yellow)
+![Status](https://img.shields.io/badge/status-intro%20%2B%20Scaleform%20UI-yellow)
 ![Platform](https://img.shields.io/badge/platform-Linux-informational?logo=linux&logoColor=white)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/graphics-OpenGL%204.6-5586A4?logo=opengl&logoColor=white)
@@ -37,7 +37,7 @@ The goal is the same as [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCr
 ## Status
 
 > [!WARNING]
-> **The first real screen renders.** The game reads hundreds of files from the disc and draws its legal/copyright screen with correct text, then starts its Scaleform UI. With no Wii Remote input it plays its intro again and again, like an attract loop. Getting here took three fixes: a **carry-flag bug in the recompiler** (the loader gave up on every file), a **cache flush that walked all of memory**, and **alarms that never rang** (the runtime kept restarting the decrementer). See [Current blocker](#current-blocker-no-wii-remote-input).
+> **The intro runs deterministically and the Scaleform UI takes input.** The game reads 800+ files, draws its legal screen, plays its Bink intro and answers Wii Remote presses through a `KPADRead` HLE. The hash-table hang that stopped half of all runs is gone: the runtime did not emulate the OS's lazy FPU switch, so threads shared floating-point registers. GPU and CPU now run in **lockstep** (the default), so every run is identical. See [Current blocker](#current-blocker-speed-videos-and-a-second-executable).
 
 ```text
 Boot progress  [████████████████████████░]  ~95%
@@ -57,24 +57,27 @@ Boot progress  [█████████████████████�
 | Engine start | ✅ | No more null-pointer calls since the `lwarx`/`stwcx.` fix; see [notes](#an-off-by-one-byte-refcount) |
 | GX FIFO | ✅ | Parsed cleanly; hundreds of thousands of draws a minute once the intro runs |
 | File loading | ✅ | 700–850 disc reads in the first two or three minutes, since the carry and decrementer fixes; see [notes](#a-carry-flag-that-was-always-0) and [notes](#alarms-that-never-rang) |
-| Rendering | 🔧 | The legal screen renders correctly (fonts, textures, TEV); later intro screens still look wrong in EFB captures |
+| Rendering | 🔧 | The legal screen renders correctly (fonts, textures, TEV); Bink video frames come out as flat blocks |
+| Threads / FPU | ✅ | Lazy FPU switching emulated at runtime (`hle_sync_fpu_owner`); see [notes](#floating-point-registers-shared-between-threads) |
+| Determinism | ✅ | GPU/CPU lockstep on virtual time by default (`NWII_LOCKSTEP=0` turns it off); two runs are identical |
 | OS alarms / timers | ✅ | `OSSleepTicks` and `OSAlarm` fire since the decrementer fix; see [notes](#alarms-that-never-rang) |
-| **Input** | 🔧 | **Blocker.** No Wii Remote data (no Bluetooth HLE); a `KPADRead`/`WPADProbe` HLE is being built |
+| Input | ✅ | `KPADRead` / `WPADProbe` HLE through `[hle_hooks]`: a Wii Remote + Nunchuk from keyboard and mouse, or scripted with `NWII_PRESS` |
+| **Speed** | 🔧 | **Blocker.** About 30M guest instructions a second (`-O1`); the Bink intro plays at about one frame a second |
 | Saving | ⏳ | Not started |
 
-### Current blocker: no Wii Remote input
+### Current blocker: speed, videos and a second executable
 
-With alarms working, the intro runs: the legal/copyright screen draws correctly, the Scaleform UI renderer (`GRendererWiiImpl::DrawIndexedTriList`) starts, and about two minutes later the legal screen comes back. Most likely the game waits at its title screen and, with nobody pressing anything, goes back to the intro.
+The runtime now gets past every hang seen so far, so what is left is slowness and two missing features:
 
-Input cannot arrive: the Wii Remote talks over Bluetooth (`/dev/usb/oh1`), which has no HLE, so `WPAD` is only forced to "ready" (`NWII_FORCE_WPAD_READY`). The game reads it through `IO::PadNative::Poll` (`0x801DDCF0`), which calls `KPADRead`, `WPADProbe` and `PADRead`.
+1. **Speed.** The generated code runs about 30M guest instructions a second (the Wii does 729M). `output.cpp` is one 11M-line file, built at `-O1` so it fits in RAM. The Bink intro needs minutes of real time.
+2. **Bink videos.** They decode, but their frames come out as flat blocks of colour.
+3. **`OSExecl`.** Pressing A on the first Scaleform screen runs `PlayMotionPlusVideo`, which calls `OSExecl("/sys/mpls_movie/player.dol")`: a second executable that is not recompiled. The game shuts its devices down to launch it and hangs in `__VISendI2CData`.
 
-**In progress:** HLE handlers for `KPADRead` (a full `KPADStatus` for a Wii Remote with a Nunchuk, fed from the keyboard and mouse) and `WPADProbe`, bound through `[hle_hooks]` in the TOML. A small generic recompiler change declares every `[hle_hooks]` handler, so hooks are not limited to a fixed list. This needs a full rebuild.
+**Next steps** (from the [research notes](NOTES.md#research-other-wii-recomp-projects-and-ocean-crab))
 
-**Next steps**
-
-1. Press A and + at the title screen and see whether the main menu opens.
-2. Check the white fade before the legal screen: it still shows no content.
-3. If it hangs again, suspect the recompiler first: so far every odd hang has come from it.
+1. Record and replay input (`NWII_INPUT_RECORD` / `NWII_INPUT_REPLAY`), as Ocean Crab does: lockstep makes a recorded run replay exactly.
+2. One regeneration with `[hle_hooks]` for `iFMVPlay` (skip videos, as Ocean Crab did to reach its menu) and `OSExecl` (return instead of shutting down), plus the approved FP fixes.
+3. Speed: `-march=native`, then split `output.cpp` into units that can be built at `-O2`.
 
 ## How it works
 
@@ -135,6 +138,10 @@ project_name       = "SpongeBobTruthOrSquare"
 input_game_dir     = "/path/to/extracted/game"   # contains sys/ and files/
 output_dir         = "build/recompiled"
 runtime_source_dir = "nWiiRuntime"
+
+[hle_hooks]          # guest function -> native handler (in nWiiRuntime/src/hle/pad.cpp)
+"8055DCF0" = "KPADRead"
+"80588250" = "WPADProbe"
 ```
 
 ### 4. Recompile and build
@@ -238,6 +245,21 @@ The DVD callbacks were arriving, so the problem was the wake-up: `OSSleepTicks` 
 The runtime's context-restore path reset the decrementer's start time (`dec_written_tb`) on every restore. Restores happen thousands of times a second, so the countdown never reached zero. A thread whose DVD callback came before it went to sleep kept going; one that went to sleep first never woke up. That made the hang depend on timing.
 
 **Fix** (in [`patches/`](patches/), runtime only): leave the decrementer alone on context restore. After it, the decrementer fires tens of thousands of times, the game reads 700–850 files in the first minutes, and the legal screen renders.
+
+#### Floating-point registers shared between threads
+
+About half of all runs hung about 40 seconds in, always in Scaleform's `GHashSetBase::add`, looping over a table that was never filled. It looked random, so the first step was to make it repeatable: a **lockstep** mode that runs the GPU on the CPU's virtual clock (instruction count) instead of the wall clock. With it the hang came back on every run at the same point (710 disc reads).
+
+Watching the table's fields with a backtrace showed `setRawCapacity(8)` allocating it and writing `SizeMask = 0xFFFFFFFF` in the same call: the capacity comes from a float `log()`, and its result was garbage.
+
+The Wii OS switches floating-point state **lazily**: on a thread switch it only clears `MSR[FP]`, and the first FP instruction of the new thread traps (FP unavailable) so the OS can save the old owner's FPRs and load the new one's. The recompiled code never traps, so every thread used the same FPRs, and another thread's math landed in the middle of `setRawCapacity`.
+
+**Fix** (runtime only): at each scheduling point, if the current context (`0x800000D4`) is not the FPU owner (`0x800000D8`), save the FPRs, paired-single halves and FPSCR into the owner's `OSContext`, load the new one's and make it the owner. A faithful version would model the FP-unavailable exception in the recompiler.
+
+Lockstep then exposed two more bugs, both fixed:
+
+- **A starved loader thread.** Finishing every draw instantly kept the thread in `GXDrawDone` from ever sleeping, so a lower-priority loader never ran. The FIFO parser now estimates the GPU time of each batch (draws, vertices, EFB copies) and the finish interrupt comes that much later in virtual time.
+- **A scheduler left disabled.** When an alarm handler returned, the runtime followed a thread switch even when the interrupted code was `DecrementerExceptionCallback` itself, so it never reached its `OSEnableScheduler`. The next `GXDrawDone` then waited forever with the scheduler off. The runtime now follows a switch only when the interrupted context belongs to a thread.
 
 #### A cache flush that walked all of memory
 
@@ -359,8 +381,8 @@ The proper fix is a Bluetooth (`oh1`) HLE that completes those requests.
 
 | Phase | | Goal |
 |---|:---:|---|
-| **Bring-up** | 🚧 | Done: recompile, native build, Wii OS / IOS / DI / ES boot, SDL2 + OpenGL context, IRQ 27. Left: **file loading** ← current (fix pending rebuild), first frame in the EFB, title screen, menus, gameplay |
-| 1 · Correctness | 🔭 | Bluetooth / Wii Remote HLE (replaces the IOS workaround), audio (AI/DSP), saving, upstream the paired-singles and runtime patches |
+| **Bring-up** | 🚧 | Done: recompile, native build, Wii OS / IOS / DI / ES boot, SDL2 + OpenGL context, IRQ 27. Done also: file loading, legal screen, deterministic intro, input. Left: **speed and videos** ← current, `OSExecl`, menus, gameplay |
+| 1 · Correctness | 🔭 | Bluetooth / Wii Remote HLE (replaces the IOS workaround), Bink, FP-unavailable exception in the recompiler, audio (AI/DSP), saving, upstream the paired-singles and runtime patches |
 | 2 · Understanding | 🔭 | Symbol map and game structures, sharing what was already learned in [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCrab) (same game, different port) |
 | 3 · Enhancements | 🔭 | In-game options menu, high resolution, widescreen, 60 FPS |
 | 4 · Co-op | 🔭 | Networked co-op, following the Ocean Crab design |

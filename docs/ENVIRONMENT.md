@@ -3,7 +3,7 @@
 Ocean Squirrel runs on the NWiiRecomp runtime and is configured with **environment variables**.
 Boolean variables are enabled by setting them (`=1`), except where noted.
 
-Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002-build-runtime-workarounds-and-debug.diff`).
+Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002-…` and `0003-…`).
 
 ## Running the game
 
@@ -14,6 +14,19 @@ Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002
 | `NWII_XFB` | Present the external framebuffer (XFB) instead of the EFB. Ignored in headless mode. |
 | `NWII_SCREENSHOT=<prefix>` | Save a screenshot every 300 frames. |
 | `NWII_WALLTB` | Drive the time base from the wall clock instead of the instruction count. |
+| `NWII_LOCKSTEP=<0\|n>` † | Lockstep is **on by default**: the GPU, VI and OS time follow the CPU's virtual clock, so runs are identical. `0` goes back to the free-running GPU thread; a number sets the frame period in instructions (default `tb_freq/60`). |
+| `NWII_SCREENSHOT_EVERY=<n>` † | Frames between screenshots (default 300). |
+
+## Input
+
+| Variable | Effect |
+|---|---|
+| `NWII_PRESS=<from>-<to>=<hex>,…` † | Hold Wii Remote buttons between two times in seconds (virtual seconds in lockstep). A=`0800`, B=`0400`, +=`0010`, −=`1000`, 1=`0200`, 2=`0100`, Home=`8000`. |
+| `NWII_LOG_INPUT` † | Log `KPADRead` / `WPADProbe` calls and button changes. |
+| `NWII_NO_WIIMOTE` † | Report no controller connected. |
+| `NWII_KPAD_COST`, `NWII_WPAD_COST` † | Instructions charged per `KPADRead` / `WPADProbe` call. |
+
+Keyboard (windowed): Z=A, X=B, Enter=+, Minus=−, 1/2, H=Home, C/V=Nunchuk C/Z, arrows=D-pad, WASD=stick.
 
 ## CPU, scheduling and memory
 
@@ -24,6 +37,8 @@ Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002
 | `NWII_PEEK=<hex addr>,<n>` | Dump `n` words at `addr` on every heartbeat. |
 | `NWII_WATCH=<hex addr>` | Report every change of a memory word, with the PC. Good for following state machines. |
 | `NWII_WATCH_REGS` | Add `r24`–`r31` to each `NWII_WATCH` report. |
+| `NWII_WATCH_STACK` † | Add a backtrace (the `r1` back chain) to each `NWII_WATCH` report. |
+| `NWII_NO_FPU_SYNC` † | Turn off the lazy-FPU emulation (`hle_sync_fpu_owner`). Threads then share FPRs. |
 | `NWII_R13WATCH` † | Report context loads whose `r13` (small-data base) is not in `0x80000000`. |
 | `NWII_NULLDUMP` | On a call through a null pointer, dump registers, the object and the stack. |
 | `NWII_TRACE_CALLS=1` | Trace function entries. Must be exactly `1`. Use with `NWII_TRACE_ONLY`. |
@@ -53,6 +68,7 @@ Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002
 | `NWII_WGSEG=<file>` | With `NWII_GXDUMP`, also write the segment boundaries. |
 | `NWII_WGTRACE` | Log write-gather pipe activity (zero writes and the first writes). |
 | `NWII_FIFOTRACE` † | Report when the CPU FIFO is redirected (display lists being built). |
+| `NWII_COPY_FINISH` † | Also raise PE finish on EFB copies in lockstep (always on with `NWII_LOCKSTEP=0`). |
 | `NWII_GXTRACE` | Trace parsed FIFO commands. |
 | `NWII_FRAMESIG` | For the first 240 frames, print draws and vertices per frame. |
 | `NWII_DRAWLOG` | Log the first 40 draw calls. |
@@ -78,5 +94,8 @@ NWII_HEADLESS=1 NWII_SAMPLE=1 NWII_STACKSAMPLE=1 NWII_FORCE_WPAD_READY=1 timeout
 grep Sample run.log | tail -20          # where is it spinning?
 python -I tools/sym.py <symbols.txt> <pc> <lr> ...
 ```
+
+With `NWII_SAMPLE`, a thread stuck in `GXDrawDone` prints `[DrawDone] waiting` lines (FIFO draw-dones pushed
+and parsed, PE interrupt state, scheduler lock) and, if the scheduler is disabled, a backtrace.
 
 Then follow the state the loop waits on with `NWII_WATCH=<addr>`.
