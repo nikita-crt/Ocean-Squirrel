@@ -3,7 +3,7 @@
 Ocean Squirrel runs on the NWiiRecomp runtime and is configured with **environment variables**.
 Boolean variables are enabled by setting them (`=1`), except where noted.
 
-Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002-…` and `0003-…`).
+Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002-…` to `0004-…`).
 
 ## Running the game
 
@@ -16,11 +16,15 @@ Variables marked † exist only in the patched runtime (`patches/nwiirecomp/0002
 | `NWII_WALLTB` | Drive the time base from the wall clock instead of the instruction count. |
 | `NWII_LOCKSTEP=<0\|n>` † | Lockstep is **on by default**: the GPU, VI and OS time follow the CPU's virtual clock, so runs are identical. `0` goes back to the free-running GPU thread; a number sets the frame period in instructions (default `tb_freq/60`). |
 | `NWII_SCREENSHOT_EVERY=<n>` † | Frames between screenshots (default 300). |
+| `NWII_OVERRIDE_DIR=<dir>` † | A file at `<dir>/<disc path>` replaces the disc's copy if it has the same size. Example: a `sb09.ini` with `NoMovies = 1` skips every Bink video. Keep that file out of the repo: it comes from the game. |
+| `NWII_PRESENT_EFB` † | Present and screenshot the live EFB instead of the last EFB → XFB copy (the old behaviour). |
 
 ## Input
 
 | Variable | Effect |
 |---|---|
+| `NWII_POINTER=<x>,<y>` † | Hold the Wii Remote pointer at a fixed spot (0..1 of the screen), for headless runs. |
+| `NWII_POINTER=<from>-<to>=<x>:<y>,...` † | Move the pointer on a timeline, in the same seconds as `NWII_PRESS` (virtual seconds in lockstep). |
 | `NWII_PRESS=<from>-<to>=<hex>,…` † | Hold Wii Remote buttons between two times in seconds (virtual seconds in lockstep). A=`0800`, B=`0400`, +=`0010`, −=`1000`, 1=`0200`, 2=`0100`, Home=`8000`. |
 | `NWII_LOG_INPUT` † | Log `KPADRead` / `WPADProbe` calls and button changes. |
 | `NWII_NO_WIIMOTE` † | Report no controller connected. |
@@ -85,6 +89,16 @@ Keyboard (windowed): Z=A, X=B, Enter=+, Minus=−, 1/2, H=Home, C/V=Nunchuk C/Z,
 | `NWII_NOSHADER` | Draw without the generated TEV shaders. |
 | `NWII_FLATCOLOR` | Paint every fragment red (check that geometry reaches the screen). |
 | `NWII_NOALPHATEST`, `NWII_NOCULL`, `NWII_FLATZ` | Disable the alpha test, face culling or the perspective depth path. |
+
+## Rendering debug †
+
+| Variable | Effect |
+|---|---|
+| `NWII_COPYLOG=<n>` | Log the first n EFB copies (type, rectangle, destination, viewport, scissor). |
+| `NWII_FRAMELOG=1` | Every 25 XFB copies, print the draws in that frame. |
+| `NWII_EFBDUMP=<prefix>` | Save the EFB as a PPM every 3000th copy, and at the end of a frame logged by `NWII_DRAWLOG_MIN`. |
+| `NWII_DRAWLOG_MIN=<n>` | Log every draw (TEV stages, colour registers, texture, first vertex) of the frame after the first one with ≥ n draws. |
+| `NWII_TRACE_STR=1` | With `NWII_TRACE_CALLS`, print r3..r6 as guest strings when they point to RAM. |
 
 ## A typical hang investigation
 

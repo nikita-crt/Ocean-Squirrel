@@ -1,0 +1,566 @@
+diff --git a/nWiiRuntime/include/runtime/gx_state.h b/nWiiRuntime/include/runtime/gx_state.h
+index e039cbc..74b9153 100644
+--- a/nWiiRuntime/include/runtime/gx_state.h
++++ b/nWiiRuntime/include/runtime/gx_state.h
+@@ -97,6 +97,12 @@ struct GXState {
+   AlphaTest alphaTest;
+   uint32_t blendMode;
+ 
++  // BP 0xE0-0xE7 hold two register files at one address: bit 23 picks the
++  // konst colour (1) or the TEV colour register (0). Keep both, or a konst
++  // write wipes the colour register the next draw needs (and vice versa).
++  uint32_t tevRegRA[4] = {0}, tevRegBG[4] = {0};
++  uint32_t tevKonstRA[4] = {0}, tevKonstBG[4] = {0};
++
+   uint32_t clearAR;
+   uint32_t clearGB;
+ 
+diff --git a/nWiiRuntime/src/core/main.cpp b/nWiiRuntime/src/core/main.cpp
+index cdcb2d6..8fdd6ce 100644
+--- a/nWiiRuntime/src/core/main.cpp
++++ b/nWiiRuntime/src/core/main.cpp
+@@ -758,7 +758,11 @@ int main(int argc, char **argv) {
+         glClearColor(0, 0, 0, 1);
+         glClear(GL_COLOR_BUFFER_BIT);
+ 
+-        glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
++        // Show the last EFB -> XFB copy (what the TV shows); fall back to the
++        // live EFB before the first copy or with NWII_PRESENT_EFB=1.
++        extern unsigned nwii_gx_xfb_fbo();
++        const GLuint present_fbo = nwii_gx_xfb_fbo() ? nwii_gx_xfb_fbo() : efb_fbo;
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, present_fbo);
+         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+         glBlitFramebuffer(0, 0, 640, 480, 0, 0, draw_w, draw_h,
+                           GL_COLOR_BUFFER_BIT, GL_LINEAR);
+@@ -774,7 +778,7 @@ int main(int argc, char **argv) {
+           }();
+           if ((++shot_frame % shot_every) == 0) {
+             std::vector<unsigned char> px(640 * 480 * 4);
+-            glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, present_fbo);
+             glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+             std::vector<unsigned char> flip(px.size());
+             for (int y = 0; y < 480; ++y)
+diff --git a/nWiiRuntime/src/core/os_hle_stubs.cpp b/nWiiRuntime/src/core/os_hle_stubs.cpp
+index 5e39012..f8d1a99 100644
+--- a/nWiiRuntime/src/core/os_hle_stubs.cpp
++++ b/nWiiRuntime/src/core/os_hle_stubs.cpp
+@@ -126,9 +126,11 @@ void trace_call(uint32_t func_addr, CPUContext &ctx) {
+             << " r13=0x" << ctx.gpr[13] << " r1=0x" << ctx.gpr[1];
+   // NWII_TRACE_STR=1: also print r3 as a guest C string (e.g. DVDOpen paths).
+   static const bool str = std::getenv("NWII_TRACE_STR") != nullptr;
+-  if (str && ctx.gpr[3] >= 0x80000000u && ctx.gpr[3] < 0x94000000u) {
+-    std::cout << " str=\"";
+-    for (uint32_t a = ctx.gpr[3], i = 0; i < 128; ++i, ++a) {
++  // Strings in r3..r6 (any argument that points into guest RAM).
++  for (int r = 3; str && r <= 6; ++r) {
++    if (ctx.gpr[r] < 0x80000000u || ctx.gpr[r] >= 0x94000000u) continue;
++    std::cout << " s" << r << "=\"";
++    for (uint32_t a = ctx.gpr[r], i = 0; i < 96; ++i, ++a) {
+       uint8_t ch = ctx.mmu.read8(a);
+       if (!ch) break;
+       std::cout << (char)((ch >= 32 && ch < 127) ? ch : '?');
+diff --git a/nWiiRuntime/src/hle/gx/fifo_parser.cpp b/nWiiRuntime/src/hle/gx/fifo_parser.cpp
+index c77d57a..dc13992 100644
+--- a/nWiiRuntime/src/hle/gx/fifo_parser.cpp
++++ b/nWiiRuntime/src/hle/gx/fifo_parser.cpp
+@@ -97,6 +97,12 @@ namespace {
+ 
+     void ApplyBPRegisterImpl(uint8_t reg, uint32_t val) {
+         g_state.bp[reg] = val;
++        if (reg >= 0xE0 && reg <= 0xE7) {
++            int i = (reg - 0xE0) >> 1;
++            bool konst = (val >> 23) & 1;
++            if (reg & 1) (konst ? g_state.tevKonstBG : g_state.tevRegBG)[i] = val;
++            else         (konst ? g_state.tevKonstRA : g_state.tevRegRA)[i] = val;
++        }
+         if (reg == 0x00) {
+             g_state.numTexGens = (val & 0xF);
+             g_state.numChans = ((val >> 4) & 0x7);
+diff --git a/nWiiRuntime/src/hle/gx/renderer_gl.cpp b/nWiiRuntime/src/hle/gx/renderer_gl.cpp
+index 73de8b9..44ac289 100644
+--- a/nWiiRuntime/src/hle/gx/renderer_gl.cpp
++++ b/nWiiRuntime/src/hle/gx/renderer_gl.cpp
+@@ -4,6 +4,8 @@
+ #include "runtime/gx/tev_shader_gen.h"
+ #include "runtime/gx_state.h"
+ #include "runtime/texture_cache_gl.h"
++#include <algorithm>
++#include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -338,6 +340,110 @@ static void EmitVertex(const VertexData &vtx) {
+   s_batch.push_back(bv);
+ }
+ 
++
++// --- GX viewport, scissor, EFB copies and the virtual XFB -------------------
++// The GL EFB is 640x480 with GL's bottom-left origin; GX uses a top-left
++// origin, so every rectangle is flipped with 480 - y - h.
++static constexpr int kEfbW = 640, kEfbH = 480;
++static GLuint s_copy_fbo = 0;
++static GLuint s_xfb_fbo = 0, s_xfb_tex = 0;
++static bool s_xfb_valid = false;
++
++static float xf_float(int reg) {
++  float f;
++  std::memcpy(&f, &g_state.xf[reg - 0x1000], 4);
++  return f;
++}
++
++// XF 0x101A-0x101F: wd = width/2, ht = -height/2, xOrig/yOrig = centre + 342.
++static void ApplyViewport() {
++  float wd = xf_float(0x101A), ht = xf_float(0x101B);
++  float xo = xf_float(0x101D), yo = xf_float(0x101E);
++  if (!(wd != 0.0f) || !(ht != 0.0f) || std::isnan(wd) || std::isnan(ht)) {
++    glViewport(0, 0, kEfbW, kEfbH);
++    return;
++  }
++  float w = 2.0f * std::fabs(wd), h = 2.0f * std::fabs(ht);
++  float left = xo - 342.0f - std::fabs(wd), top = yo - 342.0f - std::fabs(ht);
++  glViewport((GLint)std::lround(left), (GLint)std::lround(kEfbH - top - h),
++             (GLsizei)std::lround(w), (GLsizei)std::lround(h));
++}
++
++// BP 0x20/0x21: scissor corners + 342 (inclusive); BP 0x59: box offset,
++// stored as (offset + 342) / 2.
++static void ApplyScissor() {
++  uint32_t tl = g_state.bp[0x20], br = g_state.bp[0x21], off = g_state.bp[0x59];
++  if (tl == 0 && br == 0) {
++    glDisable(GL_SCISSOR_TEST);
++    return;
++  }
++  int ox = off ? (int)(off & 0x3FF) * 2 : 342;
++  int oy = off ? (int)((off >> 10) & 0x3FF) * 2 : 342;
++  int x0 = (int)((tl >> 12) & 0x7FF) - ox, y0 = (int)(tl & 0x7FF) - oy;
++  int x1 = (int)((br >> 12) & 0x7FF) - ox + 1, y1 = (int)(br & 0x7FF) - oy + 1;
++  x0 = std::max(x0, 0); y0 = std::max(y0, 0);
++  x1 = std::min(x1, kEfbW); y1 = std::min(y1, kEfbH);
++  if (x1 <= x0 || y1 <= y0) { x1 = x0; y1 = y0; }
++  glEnable(GL_SCISSOR_TEST);
++  glScissor(x0, kEfbH - y1, x1 - x0, y1 - y0);
++}
++
++static void ClearEfbRect(int x, int y, int w, int h) {
++  unsigned char cc[4];
++  ::GX_GetClearColor(cc);
++  glEnable(GL_SCISSOR_TEST);
++  glScissor(x, kEfbH - y - h, w, h);
++  glClearColor(cc[0] / 255.f, cc[1] / 255.f, cc[2] / 255.f, cc[3] / 255.f);
++  glDepthMask(GL_TRUE);
++  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++  glDisable(GL_SCISSOR_TEST);
++}
++
++// Copies an EFB rectangle into tex, row 0 = top, as GX lays out textures.
++static void CopyEfbToTexture(GLuint tex, int x, int y, int w, int h) {
++  GLint cur = 0;
++  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
++  glBindTexture(GL_TEXTURE_2D, tex);
++  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++  if (!s_copy_fbo) glGenFramebuffers(1, &s_copy_fbo);
++  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_copy_fbo);
++  glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++  glBindFramebuffer(GL_READ_FRAMEBUFFER, cur);
++  glDisable(GL_SCISSOR_TEST);
++  int gy = kEfbH - y - h;
++  glBlitFramebuffer(x, gy, x + w, gy + h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++  glBindFramebuffer(GL_FRAMEBUFFER, cur);
++}
++
++// EFB -> XFB copy: keep the frame as the TV would show it, so presenting and
++// screenshots never catch the EFB in the middle of a render-to-texture pass.
++static void CopyEfbToXfb(int x, int y, int w, int h) {
++  GLint cur = 0;
++  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
++  if (!s_xfb_fbo) {
++    glGenTextures(1, &s_xfb_tex);
++    glBindTexture(GL_TEXTURE_2D, s_xfb_tex);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kEfbW, kEfbH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glGenFramebuffers(1, &s_xfb_fbo);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_xfb_fbo);
++    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_xfb_tex, 0);
++  }
++  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_xfb_fbo);
++  glBindFramebuffer(GL_READ_FRAMEBUFFER, cur);
++  glDisable(GL_SCISSOR_TEST);
++  int gy = kEfbH - y - h;
++  glBlitFramebuffer(x, gy, x + w, gy + h, x, gy, x + w, gy + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++  glBindFramebuffer(GL_FRAMEBUFFER, cur);
++  s_xfb_valid = true;
++}
++
++static bool s_draw_rect_dirty = true;
++static int s_frame_log = 0;
++static unsigned long s_frame_draws = 0, s_frame_skipped = 0;  // NWII_FRAMELOG  // NWII_DRAWLOG_AT: 1 = logging the draws of one pass
++  // viewport/scissor need re-applying
++
+ static bool s_batch_open = false;
+ static uint8_t s_batch_prim = 0;
+ 
+@@ -356,6 +462,25 @@ static void DrawPrimitive(const GXCommand &cmd) {
+   if (n == 0)
+     return;
+ 
++  ++s_frame_draws;
++  if (s_skip_draw) ++s_frame_skipped;
++  if (s_frame_log == 1) {
++    const auto &t0 = g_state.texStages[0];
++    const auto &v0 = v[0];
++    printf("[FDRAW] prim=%02X n=%zu tev=%d tg=%d ch=%d skip=%d tex0=%ux%u f%d @%08X col=%d(%.2f %.2f %.2f %.2f) tc0=%d(%.2f %.2f) pos=(%.1f %.1f %.1f) pre=%d mtx=%d bp41=%06X bp40=%06X bpF3=%06X",
++           cmd.prim_type, n, g_state.numTevStages, g_state.numTexGens, g_state.numChans, (int)s_skip_draw,
++           t0.width, t0.height, t0.format, t0.base_addr, (int)v0.has_color, v0.color[0], v0.color[1],
++           v0.color[2], v0.color[3], (int)v0.has_tex[0], v0.tex[0][0], v0.tex[0][1], v0.pos[0], v0.pos[1],
++           v0.pos[2], (int)v0.pre_xf, v0.posMtxIdx, g_state.bp[0x41], g_state.bp[0x40], g_state.bp[0xF3]);
++    for (int i = 0; i < g_state.numTevStages && i < 4; ++i) {
++      const auto &st = g_state.tevStages[i];
++      printf(" | s%d c=%X%X%X%X a=%X%X%X%X map=%d tc=%d ch=%d", i, st.colorInA, st.colorInB, st.colorInC,
++             st.colorInD, st.alphaInA, st.alphaInB, st.alphaInC, st.alphaInD, st.texMap, st.texCoord, st.colorChan);
++    }
++    printf(" | regs");
++    for (int i = 0; i < 4; ++i) printf(" %d:%06X/%06X", i, g_state.tevRegRA[i] & 0xFFFFFF, g_state.tevRegBG[i] & 0xFFFFFF);
++    printf(" k0:%06X/%06X matc=%08X amb=%08X\n", g_state.tevKonstRA[0] & 0xFFFFFF, g_state.tevKonstBG[0] & 0xFFFFFF, g_state.xf[0x00C], g_state.xf[0x00A]);
++  }
+   static const bool s_drawlog = std::getenv("NWII_DRAWLOG") != nullptr;
+   if (s_drawlog) {
+     static int dn = 0;
+@@ -401,6 +526,11 @@ static void DrawPrimitive(const GXCommand &cmd) {
+ 
+   if (!s_batch_open || s_batch_prim != (uint8_t)cmd.prim_type) {
+     FlushBatch();
++    if (s_draw_rect_dirty) {
++      ApplyViewport();
++      ApplyScissor();
++      s_draw_rect_dirty = false;
++    }
+     SetupDrawState(cmd);
+     s_batch_open = true;
+     s_batch_prim = (uint8_t)cmd.prim_type;
+@@ -593,23 +723,21 @@ static void SetupDrawState(const GXCommand &cmd) {
+     return (float)v / 255.0f;
+   };
+ 
++  // Konst colours are unsigned 8-bit; TEV colour registers signed 11-bit.
++  auto decode8 = [](uint32_t val, int shift) -> float {
++    return (float)((val >> shift) & 0xFF) / 255.0f;
++  };
+   for (int i = 0; i < 4; i++) {
+-    uint32_t ra = g_state.bp[0xE0 + i * 2];
+-    uint32_t bg = g_state.bp[0xE1 + i * 2];
+-    if (((ra >> 23) & 1) == 0) {
+-      color[i * 4 + 0] = decode11(ra, 0);
+-      color[i * 4 + 3] = decode11(ra, 12);
+-    } else {
+-      kcolor[i * 4 + 0] = decode11(ra, 0);
+-      kcolor[i * 4 + 3] = decode11(ra, 12);
+-    }
+-    if (((bg >> 23) & 1) == 0) {
+-      color[i * 4 + 2] = decode11(bg, 0);
+-      color[i * 4 + 1] = decode11(bg, 12);
+-    } else {
+-      kcolor[i * 4 + 2] = decode11(bg, 0);
+-      kcolor[i * 4 + 1] = decode11(bg, 12);
+-    }
++    uint32_t ra = g_state.tevRegRA[i], bg = g_state.tevRegBG[i];
++    color[i * 4 + 0] = decode11(ra, 0);
++    color[i * 4 + 3] = decode11(ra, 12);
++    color[i * 4 + 2] = decode11(bg, 0);
++    color[i * 4 + 1] = decode11(bg, 12);
++    uint32_t kra = g_state.tevKonstRA[i], kbg = g_state.tevKonstBG[i];
++    kcolor[i * 4 + 0] = decode8(kra, 0);
++    kcolor[i * 4 + 3] = decode8(kra, 12);
++    kcolor[i * 4 + 2] = decode8(kbg, 0);
++    kcolor[i * 4 + 1] = decode8(kbg, 12);
+   }
+ 
+   static const bool s_tevtrace = std::getenv("NWII_TEVTRACE") != nullptr;
+@@ -682,13 +810,11 @@ public:
+     glDepthMask(GL_TRUE);
+     glClear(GL_DEPTH_BUFFER_BIT);
+     s_compiles_this_frame = 0; // reset the per-frame shader compile budget
+-    if (g_state.pe_clear_pending) {
+-      g_state.pe_clear_pending = false;
+-      unsigned char cc[4];
+-      ::GX_GetClearColor(cc);
+-      glClearColor(cc[0] / 255.f, cc[1] / 255.f, cc[2] / 255.f, cc[3] / 255.f);
+-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+-    }
++    // Copy clears happen at their copy command (below), in its rectangle.
++    // The parser raises pe_clear_pending while it reads the whole batch, so
++    // clearing here wiped the frame before the draws that came first.
++    g_state.pe_clear_pending = false;
++    s_draw_rect_dirty = true;
+ 
+     for (const auto &cmd : commands) {
+ 
+@@ -703,6 +829,8 @@ public:
+           int current_addr = addr + (int)i;
+           if (current_addr >= 0x1000 && current_addr < 0x1000 + 256) {
+             std::memcpy(&g_state.xf[current_addr - 0x1000], &cmd.payload[i], 4);
++            if (current_addr >= 0x101A && current_addr <= 0x101F)
++              s_draw_rect_dirty = true;
+           }
+           if (current_addr >= 0x0000 && current_addr <= 0x00FF) {
+             g_state.posMatrices[current_addr] = cmd.payload[i];
+@@ -728,34 +856,101 @@ public:
+         if (cmd.reg == 0x40) {
+           ApplyZMode();
+         }
+-        // EFB copy WITHOUT bit14 = copy to a texture in guest RAM. Grab the
+-        // just-rendered pixels into a GL texture keyed by the destination
+-        // address; texture lookups on that address sample it directly
+-        // (render-to-texture: title backgrounds, portraits, effects).
+-        if (cmd.reg == 0x52 && !(cmd.val & 0x4000)) {
+-          uint32_t dest = g_state.efbCopyDest;
+-          uint32_t w = g_state.efbW, h = g_state.efbH;
+-          if (dest && w > 0 && h > 0 && w <= 1024 && h <= 1024) {
+-            GLuint tex =
+-                nwii::runtime::hle::TextureCache::get().find_efb_texture(dest);
+-            if (!tex)
+-              glGenTextures(1, &tex);
+-            glBindTexture(GL_TEXTURE_2D, tex);
+-            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_state.efbSrcX,
+-                             g_state.efbSrcY, w, h, 0);
+-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+-            nwii::runtime::hle::TextureCache::get().register_efb_texture(dest,
+-                                                                         tex);
+-            if (cmd.val & 0x800) {
+-              unsigned char cc[4];
+-              ::GX_GetClearColor(cc);
+-              glClearColor(cc[0] / 255.f, cc[1] / 255.f, cc[2] / 255.f,
+-                           cc[3] / 255.f);
+-              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+-              g_state.pe_clear_pending = false;
++        if (cmd.reg == 0x20 || cmd.reg == 0x21 || cmd.reg == 0x59)
++          s_draw_rect_dirty = true;
++        // BP 0x52: EFB copy. Bit 14 = to the XFB (a finished frame), else to a
++        // texture in guest RAM, kept as a GL texture keyed by its address so
++        // texture lookups there sample it (render-to-texture). Bit 11 clears
++        // the copied rectangle afterwards.
++        if (cmd.reg == 0x52) {
++          static const bool old_present = std::getenv("NWII_PRESENT_EFB") != nullptr;
++          int x = g_state.efbSrcX, y = g_state.efbSrcY;
++          int w = g_state.efbW, h = g_state.efbH;
++          x = std::min(x, kEfbW); y = std::min(y, kEfbH);
++          w = std::min(w, kEfbW - x); h = std::min(h, kEfbH - y);
++          // NWII_COPYLOG=<n>: log the first n EFB copies with the viewport.
++          static long copylog = [] { const char *e = std::getenv("NWII_COPYLOG"); return e ? std::atol(e) : 0L; }();
++          if (copylog > 0) {
++            --copylog;
++            printf("[COPY] %s src=%d,%d %dx%d dest=%08X clear=%d vp wd=%.1f ht=%.1f xo=%.1f yo=%.1f sc=%06X/%06X/%06X\n",
++                   (cmd.val & 0x4000) ? "XFB" : "TEX", x, y, w, h, g_state.efbCopyDest,
++                   (cmd.val & 0x800) != 0, xf_float(0x101A), xf_float(0x101B), xf_float(0x101D),
++                   xf_float(0x101E), g_state.bp[0x20], g_state.bp[0x21], g_state.bp[0x59]);
++          }
++          // NWII_EFBDUMP=<prefix>: every 3000th copy, save the whole EFB as a
++          // PPM just before the copy (debug: what the GPU drew so far).
++          static const char *efbdump = std::getenv("NWII_EFBDUMP");
++          static unsigned long copy_no = 0;
++          if (efbdump && (++copy_no % 3000) == 0) {
++            std::vector<unsigned char> px(kEfbW * kEfbH * 4);
++            GLint cur = 0;
++            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, cur);
++            glReadPixels(0, 0, kEfbW, kEfbH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++            char name[512];
++            std::snprintf(name, sizeof name, "%s_%lu_%s.ppm", efbdump, copy_no,
++                          (cmd.val & 0x4000) ? "xfb" : "tex");
++            if (FILE *f = std::fopen(name, "wb")) {
++              std::fprintf(f, "P6 %d %d 255\n", kEfbW, kEfbH);
++              for (int yy = kEfbH - 1; yy >= 0; --yy)
++                for (int xx = 0; xx < kEfbW; ++xx)
++                  std::fwrite(&px[(yy * kEfbW + xx) * 4], 1, 3, f);
++              std::fclose(f);
++            }
++          }
++          {
++            static long at = [] { const char *e = std::getenv("NWII_DRAWLOG_AT"); return e ? std::atol(e) : -1L; }();
++            static long nth = 0;
++            ++nth;
++            if (s_frame_log == 1) {
++              printf("[FDRAW] --- copy %ld %s\n", nth, (cmd.val & 0x4000) ? "XFB" : "TEX");
++              if ((cmd.val & 0x4000) && efbdump) {
++                std::vector<unsigned char> px(kEfbW * kEfbH * 4);
++                GLint cur = 0;
++                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
++                glBindFramebuffer(GL_READ_FRAMEBUFFER, cur);
++                glReadPixels(0, 0, kEfbW, kEfbH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++                std::string name = std::string(efbdump) + "_logged_frame.ppm";
++                if (FILE *f = std::fopen(name.c_str(), "wb")) {
++                  std::fprintf(f, "P6 %d %d 255\n", kEfbW, kEfbH);
++                  for (int yy = kEfbH - 1; yy >= 0; --yy)
++                    for (int xx = 0; xx < kEfbW; ++xx)
++                      std::fwrite(&px[(yy * kEfbW + xx) * 4], 1, 3, f);
++                  std::fclose(f);
++                }
++              }
++              if (cmd.val & 0x4000) s_frame_log = 2;
++            }
++            // NWII_DRAWLOG_MIN=<n>: start after the first frame with >= n draws.
++            static long dmin = [] { const char *e = std::getenv("NWII_DRAWLOG_MIN"); return e ? std::atol(e) : -1L; }();
++            if (dmin > 0 && s_frame_log == 0 && (cmd.val & 0x4000) && (long)s_frame_draws >= dmin) {
++              s_frame_log = 1; printf("[FDRAW] --- start after a %lu-draw frame, copy %ld\n", s_frame_draws, nth);
++            }
++            if (at >= 0 && s_frame_log == 0 && nth >= at && (cmd.val & 0x4000)) {
++              s_frame_log = 1; printf("[FDRAW] --- start after XFB copy %ld\n", nth);
+             }
+           }
++          if (w > 0 && h > 0) {
++            if (cmd.val & 0x4000) {
++              static const bool framelog = std::getenv("NWII_FRAMELOG") != nullptr;
++              static unsigned long xfb_no = 0;
++              if (framelog && (++xfb_no % 25) == 0)
++                printf("[FRAME] xfb=%lu draws=%lu skipped=%lu\n", xfb_no, s_frame_draws, s_frame_skipped);
++              s_frame_draws = s_frame_skipped = 0;
++              if (!old_present) CopyEfbToXfb(x, y, w, h);
++            } else if (g_state.efbCopyDest) {
++              uint32_t dest = g_state.efbCopyDest;
++              GLuint tex = nwii::runtime::hle::TextureCache::get().find_efb_texture(dest);
++              if (!tex) glGenTextures(1, &tex);
++              CopyEfbToTexture(tex, x, y, w, h);
++              glBindTexture(GL_TEXTURE_2D, tex);
++              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++              nwii::runtime::hle::TextureCache::get().register_efb_texture(dest, tex);
++            }
++            if (cmd.val & 0x800) ClearEfbRect(x, y, w, h);
++          }
++          s_draw_rect_dirty = true;
+         }
+       } else if (cmd.type == GXCommandType::DrawPrimitive) {
+ 
+@@ -777,6 +972,10 @@ public:
+       FlushBatch();
+       s_batch_open = false;
+     }
++    // The host blits the EFB/XFB to the window next: no scissor, full viewport.
++    glDisable(GL_SCISSOR_TEST);
++    glViewport(0, 0, kEfbW, kEfbH);
++    s_draw_rect_dirty = true;
+   }
+ 
+   void Present() override {}
+@@ -791,6 +990,9 @@ std::unique_ptr<IRenderer> CreateRendererGL() {
+ 
+ } // namespace nwii::runtime::gx
+ 
++// The framebuffer holding the last EFB -> XFB copy, or 0 before the first one.
++unsigned nwii_gx_xfb_fbo() { return nwii::runtime::gx::s_xfb_valid ? nwii::runtime::gx::s_xfb_fbo : 0; }
++
+ uint64_t nwii_stat_hash0() { return nwii::runtime::gx::g_stat_hash0; }
+ uint64_t nwii_stat_shaders() { return nwii::runtime::gx::g_stat_shaders; }
+ 
+diff --git a/nWiiRuntime/src/hle/pad.cpp b/nWiiRuntime/src/hle/pad.cpp
+index b7f0381..05272f2 100644
+--- a/nWiiRuntime/src/hle/pad.cpp
++++ b/nWiiRuntime/src/hle/pad.cpp
+@@ -54,15 +54,20 @@ void WPADRead(CPUContext& ctx) {
+ // NWII_PRESS=<from>-<to>=<hex mask>,... holds Wii Remote buttons during
+ // wall-clock seconds since the first read, for headless runs. Example:
+ // NWII_PRESS=40-41=0800,60-61=0010 presses A at 40 s and + at 60 s.
+-static uint32_t scripted_buttons(const CPUContext &ctx) {
+-    static const char *env = std::getenv("NWII_PRESS");
+-    if (!env) return 0;
++// Seconds since the first input read: virtual in lockstep (so a scripted run
++// replays exactly), wall clock otherwise.
++static double input_time(const CPUContext &ctx) {
+     static const auto t0 = std::chrono::steady_clock::now();
+     static const uint64_t i0 = ctx.inst_count;
+-    // In lockstep, count virtual seconds so a scripted run replays exactly.
+-    double t = nwii::runtime::lockstep_period(ctx)
++    return nwii::runtime::lockstep_period(ctx)
+         ? (double)(ctx.inst_count - i0) / (double)ctx.tb_freq
+         : std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++}
++
++static uint32_t scripted_buttons(const CPUContext &ctx) {
++    static const char *env = std::getenv("NWII_PRESS");
++    if (!env) return 0;
++    double t = input_time(ctx);
+     uint32_t mask = 0;
+     for (const char *p = env; *p;) {
+         double a = 0, b = 0; unsigned m = 0;
+@@ -109,8 +114,8 @@ void KPADRead(CPUContext& ctx) {
+         static const bool log_input = std::getenv("NWII_LOG_INPUT") != nullptr;
+         static uint64_t reads = 0;
+         if (log_input && (++reads <= 3 || hold != prev || reads % 10000 == 0))
+-            std::fprintf(stderr, "[KPAD] read #%llu hold=%04x trig=%04x lr=%08x\n",
+-                         (unsigned long long)reads, hold, trig, ctx.lr);
++            std::fprintf(stderr, "[KPAD] read #%llu t=%.2f hold=%04x trig=%04x lr=%08x\n",
++                         (unsigned long long)reads, input_time(ctx), hold, trig, ctx.lr);
+         prev = hold;
+         for (uint32_t b = 0; b < 0x84; b += 4) ctx.mmu.write32(s + b, 0);
+         ctx.mmu.write32(s + 0x00, hold);
+@@ -121,6 +126,26 @@ void KPADRead(CPUContext& ctx) {
+         write_f32(ctx, s + 0x14, 0.0f);
+         write_f32(ctx, s + 0x18, 1.0f);   // acc_value
+         float px = w.ir_x * 2.0f - 1.0f, py = w.ir_y * 2.0f - 1.0f;
++        // NWII_POINTER=<x>,<y>: hold the IR pointer at a fixed spot (0..1 of
++        // the screen) for headless runs, where there is no mouse.
++        // NWII_POINTER=<from>-<to>=<x>:<y>,... moves it on a timeline, in the
++        // same seconds as NWII_PRESS.
++        static const char *ptr_env = std::getenv("NWII_POINTER");
++        float fx, fy;
++        if (ptr_env && std::strchr(ptr_env, '=')) {
++            double t = input_time(ctx);
++            for (const char *p = ptr_env; *p;) {
++                double a = 0, b = 0;
++                if (std::sscanf(p, "%lf-%lf=%f:%f", &a, &b, &fx, &fy) == 4 && t >= a && t < b) {
++                    px = fx * 2.0f - 1.0f; py = fy * 2.0f - 1.0f;
++                }
++                const char *c = std::strchr(p, ',');
++                if (!c) break;
++                p = c + 1;
++            }
++        } else if (ptr_env && std::sscanf(ptr_env, "%f,%f", &fx, &fy) == 2) {
++            px = fx * 2.0f - 1.0f; py = fy * 2.0f - 1.0f;
++        }
+         write_f32(ctx, s + 0x20, px);     // pos
+         write_f32(ctx, s + 0x24, py);
+         write_f32(ctx, s + 0x34, 1.0f);   // horizon
+diff --git a/nWiiRuntime/src/hle/virtual_disc.cpp b/nWiiRuntime/src/hle/virtual_disc.cpp
+index bd4dc0f..1df9a76 100644
+--- a/nWiiRuntime/src/hle/virtual_disc.cpp
++++ b/nWiiRuntime/src/hle/virtual_disc.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/virtual_disc.h"
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
+@@ -108,6 +109,11 @@ void VirtualDisc::parse_fst() {
+     int shift = m_is_wii ? 2 : 0;
+ 
+     fs::path files_root = fs::path(m_dir) / "files";
++    // NWII_OVERRIDE_DIR=<dir>: a file at <dir>/<disc path> replaces the disc's
++    // copy (it must keep the FST size). Used to tweak config files such as
++    // sb09.ini without touching the user's extracted disc.
++    const char* ov_env = std::getenv("NWII_OVERRIDE_DIR");
++    fs::path ov_root = ov_env ? fs::path(ov_env) : fs::path();
+ 
+     std::vector<std::pair<uint32_t, fs::path>> dirs;
+     dirs.push_back({num_entries, files_root});
+@@ -131,6 +137,18 @@ void VirtualDisc::parse_fst() {
+         } else {
+             uint64_t off = (uint64_t)off_raw << shift;
+             fs::path host = dirs.back().second / name;
++            if (!ov_root.empty()) {
++                fs::path ov = ov_root / fs::relative(host, files_root);
++                if (fs::exists(ov)) {
++                    if (fs::file_size(ov) == len) {
++                        std::cout << "[VDisc] Override: " << ov << std::endl;
++                        host = ov;
++                    } else {
++                        std::cout << "[VDisc] Override ignored (size " << fs::file_size(ov)
++                                  << " != " << len << "): " << ov << std::endl;
++                    }
++                }
++            }
+             if (fs::exists(host)) {
+                 add_region(off, len, host.string());
+             } else {
