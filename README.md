@@ -37,7 +37,7 @@ The goal is the same as [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCr
 ## Status
 
 > [!WARNING]
-> **The intro runs deterministically and the Scaleform UI takes input.** The game reads 800+ files, draws its legal screen, plays its Bink intro and answers Wii Remote presses through a `KPADRead` HLE. The hash-table hang that stopped half of all runs is gone: the runtime did not emulate the OS's lazy FPU switch, so threads shared floating-point registers. GPU and CPU now run in **lockstep** (the default), so every run is identical. See [Current blocker](#current-blocker-speed-videos-and-a-second-executable).
+> **The game reaches its main menu, but the menu is not visible yet.** It reads 800+ files, draws its legal screen, loads the wrist-strap screen, the menu scene and `mainMenu.gfx`, then runs its normal game loop with the Scaleform UI hit-testing the Wii Remote pointer. Videos can be skipped with the game's own `NoMovies` setting, served through `NWII_OVERRIDE_DIR`, with no regeneration needed. GPU and CPU run in **lockstep** (the default), so every run is identical. See [Current blocker](#current-blocker-the-menu-does-not-render).
 
 ```text
 Boot progress  [████████████████████████░]  ~95%
@@ -57,26 +57,30 @@ Boot progress  [█████████████████████�
 | Engine start | ✅ | No more null-pointer calls since the `lwarx`/`stwcx.` fix; see [notes](#an-off-by-one-byte-refcount) |
 | GX FIFO | ✅ | Parsed cleanly; hundreds of thousands of draws a minute once the intro runs |
 | File loading | ✅ | 700–850 disc reads in the first two or three minutes, since the carry and decrementer fixes; see [notes](#a-carry-flag-that-was-always-0) and [notes](#alarms-that-never-rang) |
-| Rendering | 🔧 | The legal screen renders correctly (fonts, textures, TEV); Bink video frames come out as flat blocks |
+| Rendering | 🔧 | **Blocker.** The legal screen renders correctly. GX viewport, scissor, EFB copies and a virtual XFB are now emulated, but the Scaleform menu shows only its background fill |
+| Main menu | 🔧 | Reached in game logic (`mainMenu.gfx`, idle attract loop); not visible and not yet navigated |
 | Threads / FPU | ✅ | Lazy FPU switching emulated at runtime (`hle_sync_fpu_owner`); see [notes](#floating-point-registers-shared-between-threads) |
 | Determinism | ✅ | GPU/CPU lockstep on virtual time by default (`NWII_LOCKSTEP=0` turns it off); two runs are identical |
 | OS alarms / timers | ✅ | `OSSleepTicks` and `OSAlarm` fire since the decrementer fix; see [notes](#alarms-that-never-rang) |
 | Input | ✅ | `KPADRead` / `WPADProbe` HLE through `[hle_hooks]`: a Wii Remote + Nunchuk from keyboard and mouse, or scripted with `NWII_PRESS` |
-| **Speed** | 🔧 | **Blocker.** About 30M guest instructions a second (`-O1`); the Bink intro plays at about one frame a second |
+| Speed | 🔧 | About 30M guest instructions a second (`-O1`); the Bink intro plays at about one frame a second (skip it with `NoMovies`) |
 | Saving | ⏳ | Not started |
 
-### Current blocker: speed, videos and a second executable
+### Current blocker: the menu does not render
 
-The runtime now gets past every hang seen so far, so what is left is slowness and two missing features:
+Traces show the boot reaching the main menu: `wristStrap.gfx` → the `MNUS` scene → `mainMenu.gfx` / `mnus.gfx` → `System::Game::Step`, with Scaleform hit-testing the pointer (`GetTopMostMouseEntity`). Left idle, the game starts its attract video (`V10`) after about 20 virtual seconds and comes back. Button presses reach the game (they delay the attract), but nothing on the menu can be seen yet.
 
-1. **Speed.** The generated code runs about 30M guest instructions a second (the Wii does 729M). `output.cpp` is one 11M-line file, built at `-O1` so it fits in RAM. The Bink intro needs minutes of real time.
-2. **Bink videos.** They decode, but their frames come out as flat blocks of colour.
-3. **`OSExecl`.** Pressing A on the first Scaleform screen runs `PlayMotionPlusVideo`, which calls `OSExecl("/sys/mpls_movie/player.dol")`: a second executable that is not recompiled. The game shuts its devices down to launch it and hangs in `__VISendI2CData`.
+A menu frame has about 77 draws (CMPR textures in MEM2, TEV `texc × C1 + C0` and `rasc × C1 + C0`). Only the background fill shows up. Two leads:
 
-**Next steps** (from the [research notes](NOTES.md#research-other-wii-recomp-projects-and-ocean-crab))
+1. Many vertex positions land off-screen (y ≈ 2.3). The VAT position decoding or the position matrix may be wrong for Scaleform's vertices.
+2. Textured draws carry a vertex colour with alpha 0. The channel alpha control (XF `0x1010`, material from a register or from the vertex) may be ignored.
 
-1. Record and replay input (`NWII_INPUT_RECORD` / `NWII_INPUT_REPLAY`), as Ocean Crab does: lockstep makes a recorded run replay exactly.
-2. One regeneration with `[hle_hooks]` for `iFMVPlay` (skip videos, as Ocean Crab did to reach its menu) and `OSExecl` (return instead of shutting down), plus the approved FP fixes.
+Also still open: speed (about 30M guest instructions a second), Bink frames that come out as flat blocks, and `OSExecl("/sys/mpls_movie/player.dol")`, which hangs when a menu button runs `PlayMotionPlusVideo`.
+
+**Next steps**
+
+1. Fix the Scaleform draws (positions, vertex alpha), then drive the menu headless with `NWII_POINTER` + `NWII_PRESS` and trace `zScaleform::sendEvent`.
+2. One regeneration with `[hle_hooks]` for `OSExecl` (return instead of shutting down), plus the approved FP fixes.
 3. Speed: `-march=native`, then split `output.cpp` into units that can be built at `-O2`.
 
 ## How it works

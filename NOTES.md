@@ -3,6 +3,31 @@
 Notas de sesión, de la más reciente a la más vieja. Las direcciones son del `main.dol` de `R8IE78`.
 Los nombres de funciones vienen de `ToS-Decomp-Wii/config/R8IE78/symbols.txt`.
 
+## Sesión 2026-12-17: el menú principal (solo runtime)
+
+- **Bink sin regen:** `sb09.ini` trae `NoMovies = 0`. Nuevo `NWII_OVERRIDE_DIR=<dir>` (virtual_disc.cpp): un archivo
+  en `<dir>/<ruta del disco>` reemplaza al del disco si tiene el mismo tamaño. Con un `sb09.ini` con `NoMovies = 1`
+  (fuera del repo: es derivado del juego), `zFMVPlay` (`0x800B40F0`) vuelve sin llamar a `iFMVPlay`.
+- **Secuencia trazada** (`NWII_TRACE_STR` ahora imprime strings de r3..r6): `LoadMovie("wristStrap.gfx")` →
+  `zMenuInitLoad("/sb09/global_scenes/mnus")` (~200 llamadas, carga por pasos) → `gfxfontlib`, `menuButton`,
+  `messageBox`, `wiiCursors`… → `mainMenu.gfx` + `mnus.gfx` → bucle `System::Game::Step`. Sin input, a ~20 s
+  virtuales `zFMVPlay("V10")` (attract) y vuelta. Las pulsaciones retrasan el attract: sí llegan.
+- `PlayMotionPlusVideo` sale de `zScaleform::sendEvent` (`0x801A3B30`, el `bl` a `OSExecl` en `0x801A3E48`).
+- **Puntero:** el menú usa el IR (`GetTopMostMouseEntity`). Nuevo `NWII_POINTER=x,y` o con línea de tiempo
+  `<desde>-<hasta>=x:y`; `[KPAD]` imprime `t=` virtual. Un barrido de 30 puntos con A no disparó `sendEvent`.
+- **Renderer GL** (no existían): viewport de GX (XF `0x101A–0x101F`) y scissor (BP `0x20/0x21/0x59`).
+  Copias EFB→textura con la Y de GX (origen arriba) y textura orientada como GX; el clear de cada copia en su
+  comando y su rectángulo (antes al inicio del lote, porque el parser marca `pe_clear_pending` al leer todo el
+  lote). **XFB virtual:** se presenta y captura la última copia EFB→XFB (`NWII_PRESENT_EFB=1` lo desactiva).
+  Cada frame del menú: 4 copias 256×256 a textura, ~75 draws y la copia al XFB (640×456).
+- **TEV:** color y konst comparten BP `0xE0–0xE7` (bit 23); solo se guardaba la última escritura. Ahora van por
+  separado (`tevRegRA/BG`, `tevKonstRA/BG`); konst es de 8 bits sin signo.
+- Debug nuevo: `NWII_COPYLOG`, `NWII_FRAMELOG`, `NWII_EFBDUMP`, `NWII_DRAWLOG_MIN=<n>` (estado TEV de un frame
+  con ≥ n draws).
+- **Bloqueo:** un frame del menú deja solo el fondo azul. Posiciones `pre=1` con y≈2.3 y color de vértice con
+  alfa 0 en los draws con textura: revisar el frac de posición del VAT y el control de alfa del canal (XF `0x1010`).
+- Parche: `0004-menu-renderer-and-input-tools.diff`. La serie 0001–0004 sobre `595f176` reproduce el runtime.
+
 ## Sesión 2026-12-15 (madrugada): la tabla hash, lockstep y FPU
 
 - **Cuelgue de la tabla hash** (`GHashSetBase::add`, ~40 s, la mitad de las corridas). No venía de los
