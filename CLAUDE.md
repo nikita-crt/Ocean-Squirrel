@@ -4,7 +4,7 @@ Recompilación estática (AOT) de **SpongeBob's Truth or Square** (Wii, `R8IE78`
 con **NWiiRecomp**. El código PowerPC de `main.dol` se traduce a C++ antes de compilar,
 y el runtime HLE de NWiiRecomp emula el SO, IOS y el hardware de la Wii.
 
-Es el proyecto hermano de [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCrab)
+Es el proyecto hermano de [Ocean Crab](https://github.com/nikita-crt/OceanCrab)
 (la versión de PSP, ya jugable de principio a fin). **Ocean Squirrel sigue el mismo
 camino, las mismas fases y las mismas reglas que Ocean Crab.**
 

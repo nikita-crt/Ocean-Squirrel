@@ -15,10 +15,10 @@
   "approach": "Static recompilation of main.dol (PowerPC) to C++ with the NWiiRecomp HLE runtime, OpenGL 4.6",
   "started": "2026-09-24",
   "maintainers": [
-    {"name": "santiagoarce-rgb", "link": "https://github.com/santiagoarce-rgb"}
+    {"name": "nikita-crt", "link": "https://github.com/nikita-crt"}
   ],
   "links": [
-    {"label": "Sister project (PSP, playable)", "url": "https://github.com/santiagoarce-rgb/OceanCrab"},
+    {"label": "Sister project (PSP, playable)", "url": "https://github.com/nikita-crt/OceanCrab"},
     {"label": "NWiiRecomp", "url": "https://github.com/BlackLineInteractive/NWiiRecomp"}
   ],
   "help": [

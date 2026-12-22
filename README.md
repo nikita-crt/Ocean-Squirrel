@@ -1,13 +1,13 @@
 <div align="center">
 
-<img src="docs/assets/banner.svg" alt="Ocean Squirrel — smiling acorn under the sea" width="320">
+<img src="docs/assets/banner.png" alt="Ocean Squirrel — deep-sea diving squirrel mascot" width="760">
 
 # Ocean Squirrel
 
 **SpongeBob's Truth or Square** (Wii · `R8IE78`), running natively on PC.<br>
 The game's PowerPC code is translated to C++ ahead of time and compiled for your CPU. No emulator, no JIT.
 
-![Status](https://img.shields.io/badge/status-intro%20%2B%20Scaleform%20UI-yellow)
+![Status](https://img.shields.io/badge/status-title%20screen%20%2B%20cursor-brightgreen)
 ![Platform](https://img.shields.io/badge/platform-Linux-informational?logo=linux&logoColor=white)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/graphics-OpenGL%204.6-5586A4?logo=opengl&logoColor=white)
@@ -16,7 +16,7 @@ The game's PowerPC code is translated to C++ ahead of time and compiled for your
 
 [Status](#status) · [How it works](#how-it-works) · [Getting started](#getting-started) · [Engineering notes](#engineering-notes) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md)
 
-<sub>Sister project of <a href="https://github.com/santiagoarce-rgb/OceanCrab"><b>🦀 Ocean Crab</b></a>, the same game's PSP version, already playable start to finish.</sub>
+<sub>Sister project of <a href="https://github.com/nikita-crt/OceanCrab"><b>🦀 Ocean Crab</b></a>, the same game's PSP version, already playable start to finish.</sub>
 
 </div>
 
@@ -26,7 +26,7 @@ The game's PowerPC code is translated to C++ ahead of time and compiled for your
 
 Ocean Squirrel takes your own copy of the Wii game and turns its `main.dol` into a standalone native program. The [NWiiRecomp](https://github.com/BlackLineInteractive/NWiiRecomp) HLE runtime stands in for the Wii's OS, IOS and hardware. Graphics go through OpenGL 4.6, windowing and input through SDL2.
 
-The goal is the same as [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCrab)'s: a full PC port with enhancements, quality-of-life options and, eventually, **co-op**. The Wii version is the higher-fidelity release of the game, so it is the natural long-term target.
+The goal is the same as [Ocean Crab](https://github.com/nikita-crt/OceanCrab)'s: a full PC port with enhancements, quality-of-life options and, eventually, **co-op**. The Wii version is the higher-fidelity release of the game, so it is the natural long-term target.
 
 > [!IMPORTANT]
 > This repository contains **no** game code, assets, disc images or Nintendo/THQ binaries. You need your own legally obtained copy of the game. See [Legal](#legal).
@@ -36,11 +36,11 @@ The goal is the same as [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCr
 
 ## Status
 
-> [!WARNING]
-> **The game reaches its main menu, but the menu is not visible yet.** It reads 800+ files, draws its legal screen, loads the wrist-strap screen, the menu scene and `mainMenu.gfx`, then runs its normal game loop with the Scaleform UI hit-testing the Wii Remote pointer. Videos can be skipped with the game's own `NoMovies` setting, served through `NWII_OVERRIDE_DIR`, with no regeneration needed. GPU and CPU run in **lockstep** (the default), so every run is identical. See [Current blocker](#current-blocker-the-menu-does-not-render).
+> [!TIP]
+> **Full intro & title screen rendering!** The game reads 800+ files, renders the legal screen over the tiki pattern, plays the entire animated intro (Bikini Atoll, THQ, Heavy Iron Studios, Flying Dutchman, Bikini Bottom), displays the crisp **title screen** (*54,364 colors*, smooth `I4` alpha masks, zero shader link errors), and responds to **`A`** by dismissing the title overlay and showing SpongeBob's yellow pointer cursor (`wiiCursors`). GPU and CPU run in **lockstep** (the default), so every run is identical. See [Current focus](#current-focus-main-menu-buttons).
 
 ```text
-Boot progress  [████████████████████████░]  ~95%
+Boot progress  [█████████████████████████░]  ~97%
 ```
 
 | Analysis | ✅ | `main.dol` parsed, 25,352 PowerPC functions found |
@@ -57,8 +57,8 @@ Boot progress  [█████████████████████�
 | Engine start | ✅ | No more null-pointer calls since the `lwarx`/`stwcx.` fix; see [notes](#an-off-by-one-byte-refcount) |
 | GX FIFO | ✅ | Parsed cleanly; hundreds of thousands of draws a minute once the intro runs |
 | File loading | ✅ | 700–850 disc reads in the first two or three minutes, since the carry and decrementer fixes; see [notes](#a-carry-flag-that-was-always-0) and [notes](#alarms-that-never-rang) |
-| Rendering | 🔧 | **Blocker.** The legal screen renders correctly. GX viewport, scissor, EFB copies and a virtual XFB are now emulated, but the Scaleform menu shows only its background fill |
-| Main menu | 🔧 | Reached in game logic (`mainMenu.gfx`, idle attract loop); not visible and not yet navigated |
+| Rendering | ✅ | Legal screen, full animated intro and title screen render cleanly (**54k+ colors**, multi-stage TEV, `GX_TG_POS` TexGen, `I4` alpha masks, MEM2 EFB mask) |
+| Main menu | 🔧 | Title screen responds to **`A`** and shows the yellow Wii pointer cursor (`wiiCursors`); the 3 menu buttons are drawn just below `y = +1.0` |
 | Threads / FPU | ✅ | Lazy FPU switching emulated at runtime (`hle_sync_fpu_owner`); see [notes](#floating-point-registers-shared-between-threads) |
 | Determinism | ✅ | GPU/CPU lockstep on virtual time by default (`NWII_LOCKSTEP=0` turns it off); two runs are identical |
 | OS alarms / timers | ✅ | `OSSleepTicks` and `OSAlarm` fire since the decrementer fix; see [notes](#alarms-that-never-rang) |
@@ -66,22 +66,22 @@ Boot progress  [█████████████████████�
 | Speed | 🔧 | About 30M guest instructions a second (`-O1`); the Bink intro plays at about one frame a second (skip it with `NoMovies`) |
 | Saving | ⏳ | Not started |
 
-### Current blocker: the menu does not render
+### Current focus: main menu buttons
 
-Traces show the boot reaching the main menu: `wristStrap.gfx` → the `MNUS` scene → `mainMenu.gfx` / `mnus.gfx` → `System::Game::Step`, with Scaleform hit-testing the pointer (`GetTopMostMouseEntity`). Left idle, the game starts its attract video (`V10`) after about 20 virtual seconds and comes back. Button presses reach the game (they delay the attract), but nothing on the menu can be seen yet.
+On **2026-12-22**, three generic GX runtime bugs were fixed in [`0005-scaleform-tev-texgen-and-mem2-fixes.diff`](patches/nwiirecomp/0005-scaleform-tev-texgen-and-mem2-fixes.diff):
 
-A menu frame has about 77 draws (CMPR textures in MEM2, TEV `texc × C1 + C0` and `rasc × C1 + C0`). Only the background fill shows up. Two leads:
+- **Multi-stage TEV GLSL compilation failure:** `tev_shader_gen.cpp` declared `cIn`, `cBias`, `cOut`, `aIn`, `aBias`, and `aOut` inside the stage loop without `{ ... }` braces. Every shader with `tev >= 2` (101 of 112 menu draws) failed to compile with `redefinition of 'cIn'`, leaving `uTex1` (the `I4` alpha mask) unbound and wrapping every sprite in opaque black boxes.
+- **Scaleform `GX_TG_POS` TexGen & texture matrices:** Scaleform drives UVs through `XF 0x1040` (`sourcerow = 0 = GX_TG_POS`) and `posMatrices[30*4]`. Saving `raw_pos`/`raw_norm` before matrix pre-transform, fixing hardware `sourcerow` (`5..12 = TEX0..7`), and multiplying by real `posMatrices` brought the entire UI to life.
+- **MEM2 texture collision & GL state:** `TextureCache` masked EFB texture addresses with GameCube's `0x01FFFFFF` instead of Wii's `0x1FFFFFFF`; `TEV_KSEL`/`TexGen` are now part of `GetShaderHash()`, and `glActiveTexture` is set before EFB/texture binds.
 
-1. Many vertex positions land off-screen (y ≈ 2.3). The VAT position decoding or the position matrix may be wrong for Scaleform's vertices.
-2. Textured draws carry a vertex colour with alpha 0. The channel alpha control (XF `0x1010`, material from a register or from the vertex) may be ignored.
-
-Also still open: speed (about 30M guest instructions a second), Bink frames that come out as flat blocks, and `OSExecl("/sys/mpls_movie/player.dol")`, which hangs when a menu button runs `PlayMotionPlusVideo`.
+After those fixes, the game renders the legal screen, Bikini Atoll, THQ, Heavy Iron Studios + the Flying Dutchman, Bikini Bottom, and the full **title screen** (*PRESS THE A BUTTON to start*). Pressing **`A`** dismisses the title overlay and spawns the yellow hand cursor (`wiiCursors`, `108–109` draws).
 
 **Next steps**
 
-1. Fix the Scaleform draws (positions, vertex alpha), then drive the menu headless with `NWII_POINTER` + `NWII_PRESS` and trace `zScaleform::sendEvent`.
-2. One regeneration with `[hle_hooks]` for `OSExecl` (return instead of shutting down), plus the approved FP fixes.
-3. Speed: `-march=native`, then split `output.cpp` into units that can be built at `-O2`.
+1. Check why the 3 circular main menu buttons (`#72..#89`, already drawing with bubble + icon layers) sit at `y = [0.97..1.99]` just below the bottom edge `y = +1.0` — animation/transition timing, double `A` press, or `4:3` vs `16:9` layout.
+2. Once the menu buttons are clickable, enter gameplay and test 3D GX rendering.
+3. One regeneration with `[hle_hooks]` for `OSExecl` (return instead of shutting down when pressing `+` for the MotionPlus video), plus the approved FP fixes.
+4. Speed: `-march=native`, then split `output.cpp` into units that can be built at `-O2`.
 
 ## How it works
 
@@ -196,6 +196,20 @@ The full list is in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
 <details open>
 <summary><b>The "frame counter" that was an audio counter</b></summary>
+
+#### Multi-stage TEV shaders that silently failed to compile
+
+After the menu logic started running, the screen stayed either blank navy or filled with solid black rectangles around every cloud, bubble, jellyfish, and logo. Logging `glGetError()` and the generated GLSL for a 2-stage Scaleform draw exposed **`uTex = (-1, -1)` and `GL_INVALID_OPERATION (0x502)`**:
+
+```glsl
+// TEV Stage 0
+vec3 cIn[4];
+...
+// TEV Stage 1
+vec3 cIn[4];  // GLSL error: redefinition of 'cIn'
+```
+
+`tev_shader_gen.cpp` declared its temporary variables inside the stage loop without `{ ... }` braces. **Every shader with 2 or more TEV stages failed to link**, so OpenGL kept whatever 1-stage shader happened to be bound and ignored `uTex1` (the `I4` alpha mask used alongside `CMPR` textures). Wrapping each stage in `{ ... }`, fixing `XF 0x1040` `GX_TG_POS` TexGen with real `posMatrices`, and changing the EFB cache mask from GameCube's `0x01FFFFFF` to Wii's `0x1FFFFFFF` dropped shader link errors to **0** and took the title screen from `1` solid color to **`54,364` colors**.
 
 #### A carry flag that was always 0
 
@@ -385,9 +399,9 @@ The proper fix is a Bluetooth (`oh1`) HLE that completes those requests.
 
 | Phase | | Goal |
 |---|:---:|---|
-| **Bring-up** | 🚧 | Done: recompile, native build, Wii OS / IOS / DI / ES boot, SDL2 + OpenGL context, IRQ 27. Done also: file loading, legal screen, deterministic intro, input. Left: **speed and videos** ← current, `OSExecl`, menus, gameplay |
+| **Bring-up** | 🚧 | Done: recompile, native build, Wii OS / IOS / DI / ES boot, SDL2 + OpenGL context, IRQ 27, file loading, legal screen, deterministic intro, **full title screen & pointer cursor**. Left: **main menu buttons → gameplay** ← current, speed/videos, `OSExecl` |
 | 1 · Correctness | 🔭 | Bluetooth / Wii Remote HLE (replaces the IOS workaround), Bink, FP-unavailable exception in the recompiler, audio (AI/DSP), saving, upstream the paired-singles and runtime patches |
-| 2 · Understanding | 🔭 | Symbol map and game structures, sharing what was already learned in [Ocean Crab](https://github.com/santiagoarce-rgb/OceanCrab) (same game, different port) |
+| 2 · Understanding | 🔭 | Symbol map and game structures, sharing what was already learned in [Ocean Crab](https://github.com/nikita-crt/OceanCrab) (same game, different port) |
 | 3 · Enhancements | 🔭 | In-game options menu, high resolution, widescreen, 60 FPS |
 | 4 · Co-op | 🔭 | Networked co-op, following the Ocean Crab design |
 
@@ -415,7 +429,7 @@ Ocean Squirrel stands on the shoulders of:
 - [**Dolphin**](https://github.com/dolphin-emu/dolphin): documentation of the Wii's IPC, PI, VI and IOS behavior
 - [**WiiBrew**](https://wiibrew.org) and [**YAGCD**](https://hitmen.c02.at/files/yagcd/): hardware references
 - **libogc / devkitPro**: references for the Wii kernel and syscalls
-- [**Ocean Crab**](https://github.com/santiagoarce-rgb/OceanCrab): the PSP sibling, and the template for this project's goals
+- [**Ocean Crab**](https://github.com/nikita-crt/OceanCrab): the PSP sibling, and the template for this project's goals
 
 ## License
 
