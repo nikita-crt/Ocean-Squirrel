@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.png" alt="Ocean Squirrel — deep-sea diving squirrel mascot" width="760">
+<img src="docs/assets/banner.svg" alt="Ocean Squirrel — simple acorn" width="160">
 
 # Ocean Squirrel
 

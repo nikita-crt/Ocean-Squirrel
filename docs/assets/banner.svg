@@ -1,33 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
-  <rect x="4" y="4" width="392" height="292" rx="28" fill="#e9f6fc"/>
-  <path d="M4 250 Q70 230 140 250 T280 250 T396 248 V268 Q396 296 368 296 H32 Q4 296 4 268 Z" fill="#f3dfae"/>
-  <!-- bubbles -->
-  <g fill="#cfeefa" stroke="#1b1b1b" stroke-width="3">
-    <circle cx="300" cy="70" r="14"/>
-    <circle cx="328" cy="36" r="9"/>
-    <circle cx="96" cy="96" r="11"/>
-    <circle cx="78" cy="60" r="6"/>
-  </g>
-  <g fill="#fff" opacity=".9">
-    <circle cx="295" cy="65" r="4"/>
-    <circle cx="92" cy="92" r="3"/>
-  </g>
-  <!-- acorn body -->
-  <path d="M138 140 Q138 250 200 272 Q262 250 262 140 Z" fill="#d98a3d" stroke="#1b1b1b" stroke-width="5" stroke-linejoin="round"/>
-  <path d="M160 160 Q162 225 196 252" fill="none" stroke="#f2b878" stroke-width="10" stroke-linecap="round" opacity=".8"/>
-  <!-- cap -->
-  <path d="M120 146 Q122 92 200 88 Q278 92 280 146 Q200 160 120 146 Z" fill="#7a4a22" stroke="#1b1b1b" stroke-width="5" stroke-linejoin="round"/>
-  <g stroke="#5a3415" stroke-width="3" stroke-linecap="round" fill="none">
-    <path d="M150 128 l12 -14 M178 134 l12 -18 M206 136 l12 -18 M234 132 l12 -16"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="220" height="220">
   <!-- stem -->
-  <path d="M200 88 Q198 64 214 52" fill="none" stroke="#1b1b1b" stroke-width="8" stroke-linecap="round"/>
-  <!-- face -->
-  <g fill="#1b1b1b">
-    <ellipse cx="180" cy="186" rx="7" ry="10"/>
-    <ellipse cx="220" cy="186" rx="7" ry="10"/>
+  <path d="M120 62 C119 42, 127 28, 141 24" fill="none" stroke="#3b2618" stroke-width="11" stroke-linecap="round"/>
+  <!-- body -->
+  <path d="M62 104 C62 168, 92 206, 120 218 C148 206, 178 168, 178 104 Z" fill="#d98a3d" stroke="#3b2618" stroke-width="8" stroke-linejoin="round"/>
+  <!-- soft highlight -->
+  <path d="M84 122 C86 156, 98 178, 110 192" fill="none" stroke="#f0b675" stroke-width="10" stroke-linecap="round" opacity="0.75"/>
+  <!-- cap -->
+  <path d="M48 108 C48 68, 82 54, 120 54 C158 54, 192 68, 192 108 C150 120, 90 120, 48 108 Z" fill="#7a4a22" stroke="#3b2618" stroke-width="8" stroke-linejoin="round"/>
+  <!-- simple cap ridges -->
+  <g stroke="#563216" stroke-width="5" stroke-linecap="round" fill="none">
+    <path d="M82 96 L92 78"/>
+    <path d="M108 98 L116 74"/>
+    <path d="M134 98 L142 74"/>
+    <path d="M160 94 L166 78"/>
   </g>
-  <g fill="#fff"><circle cx="182" cy="182" r="2.5"/><circle cx="222" cy="182" r="2.5"/></g>
-  <path d="M178 212 Q200 230 222 212" fill="none" stroke="#1b1b1b" stroke-width="4" stroke-linecap="round"/>
-  <g fill="#f07c7c" opacity=".6"><ellipse cx="164" cy="208" rx="9" ry="5"/><ellipse cx="236" cy="208" rx="9" ry="5"/></g>
 </svg>
