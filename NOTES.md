@@ -3,6 +3,21 @@
 Notas de sesión, de la más reciente a la más vieja. Las direcciones son del `main.dol` de `R8IE78`.
 Los nombres de funciones vienen de `ToS-Decomp-Wii/config/R8IE78/symbols.txt`.
 
+## Sesión 2026-12-22: ¡Pantalla de título completa y menú con cursor! (solo runtime)
+
+- **Diagnóstico del bloqueo anterior** (el menú solo dejaba el fondo azul/tiki): eran **dos bugs genéricos de GX** + un collision de direcciones MEM2:
+  1. **TexGen (`XF 0x1040`) y matrices de textura (`renderer_gl.cpp`, `gx_command.h`, `fifo_parser.cpp`):** Scaleform dibuja con `XF 0x1040 = 0x00000004` (`sourcerow = 0 = GX_TG_POS`, `inputform = 1 = ABC1`) y transforma con las matrices reales en `posMatrices[30*4]`. El renderer siempre usaba `vertexTexCoord` (vacío) × `uTexMtx` identidad. Ahora guarda `raw_pos`/`raw_norm` antes de pre-transformar, soporta `GX_TG_POS`/`GX_TG_NRM`/`GX_TG_TEX0..7` (corregido el offset hardware `5..12 = TEX0..7` y `2 = COLORS`) y multiplica por `posMatrices[ti*4]` (`m[0]*s + m[1]*t + m[2]*r + m[3]*q`). Con eso apareció de inmediato el fondo tiki (`401` colores).
+  2. **Máscara MEM2 en `TextureCache` (`texture_cache_gl.cpp`):** `register_efb_texture`/`find_efb_texture` usaban `0x01FFFFFF` (24 MB de GameCube), haciendo colisionar `MEM2` (`0x10xxxxxx`) con `MEM1` (`0x00xxxxxx`). Cambiado a **`0x1FFFFFFF`** (físico de Wii).
+  3. **Bug crítico en `tev_shader_gen.cpp` (el que dejaba todo en cuadros negros):** el bucle `for (int i = 0; i < numTevs; ++i)` declaraba `cIn`, `cBias`, `cOut`, `aIn`, `aBias` y `aOut` **sin llaves `{ ... }`**. **Todos los shaders de 2 o más etapas (`tev >= 2`, 101 de los 112 draws del menú)** fallaban al compilar GLSL (`redefinition of 'cIn'`), dejaban `uTex=(-1,-1)`, devolvían `GL_INVALID_OPERATION (0x502)` y OpenGL se quedaba con el shader anterior de 1 etapa ignorando `uTex1` (la máscara alfa `I4`). Envolver cada etapa TEV en `{ ... }` bajó los errores de link a **0** y subió la imagen de `1` color a **`54,364` colores**.
+  4. **Extras limpios (`gx_state.h`, `renderer_gl.cpp`):** agregados `BP 0xF6..0xFD` (`TEV_KSEL`) y `XF 0x40..0x47` (`TexGen`) a `GetShaderHash()`; `glActiveTexture(GL_TEXTURE0)` antes de `glBindTexture` en copias EFB→textura y `glActiveTexture(GL_TEXTURE0 + i)` antes de `get_texture()`; siempre enviar `glUniform1i(uTex[i], i)`; diagnóstico `[SHADER LINK FAIL]` si algún programa falla al enlazar.
+- **Resultado visual (verificado en offscreen):**
+  - Pantalla legal sobre el fondo tiki polinesio.
+  - Animación completa de entrada: Bikini Atoll (nubes y palmeras reflejadas en el agua) → burbuja de **THQ** con medusa → **Heavy Iron Studios** con el barco del Holandés Errante → Fondo de Bikini (casa de Calamardo y piña de Bob Esponja).
+  - **Pantalla de título completa:** *SpongeBob's Truth or Square — PRESS THE A BUTTON to start* y aviso de `Press (+) to view the Wii MOTIONPLUS instructional Video`.
+  - Al presionar **`A`** (`t=42` en `run10`), el título desaparece, los draws pasan de `98` a `108–109` y aparece la **mano amarilla de Bob Esponja (`wiiCursors`)**.
+- **Siguiente paso:** en la pantalla con la mano amarilla (`run13.log`), los 3 botones circulares del menú (`#72..#89`, cada uno con burbuja `128/256/512` + icono `tg0=0x280`) están dibujados en `y = [0.97..1.99]` — justo **debajo** del borde inferior `y = +1.0`. Revisar si esperan una transición/animación, si el `A` doble los desplazó, o si hay un tema de escala/aspecto `4:3` vs `16:9` en Scaleform.
+- **Parche:** `0005-scaleform-tev-texgen-and-mem2-fixes.diff`. La serie `0001–0005` aplica limpio sobre `595f176` (verificado con `git apply`).
+
 ## Sesión 2026-12-17: el menú principal (solo runtime)
 
 - **Bink sin regen:** `sb09.ini` trae `NoMovies = 0`. Nuevo `NWII_OVERRIDE_DIR=<dir>` (virtual_disc.cpp): un archivo

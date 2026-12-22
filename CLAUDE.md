@@ -70,22 +70,16 @@ Al regenerar, `nwiirecomp` sobrescribe esa copia y `CMakeLists.txt` (y quita
 5. **Co-op**: local en pantalla dividida, después online con un mundo compartido.
 6. **Plataformas**: un launcher que compile el juego desde el disco del usuario (AppImage, Windows).
 
-## Estado actual (2026-12-15)
+## Estado actual (2026-12-22)
 
 - Pasa el init de OS, IOS, AI, DSP/AX y WPAD (forzado), y arranca los hilos del motor.
-- **Lee el disco** (fix del acarreo) y **dibuja sus primeros frames**: un fundido negro → blanco → negro
-  hecho con geometría GX (fix del `sc` que atendía interrupciones con un PC viejo).
-- Con el fix del decrementer (las alarmas no disparaban) carga cientos de archivos y **dibuja la pantalla legal**;
-  luego Scaleform y la intro se repite (*attract loop*).
+- **Lee el disco** y **renderiza la intro y pantalla de título completas** (54k+ colores, transparencias `I4` y multi-TEV perfectos): pantalla legal sobre tiki, Bikini Atoll, THQ, Heavy Iron Studios + Holandés Errante, Fondo de Bikini y ***SpongeBob's Truth or Square — PRESS THE A BUTTON to start***.
+- Al presionar **`A`** responde, quita el título y muestra la **mano amarilla de Bob Esponja (`wiiCursors`)** (`108–109` draws).
+- Siguiente bloqueo: los 3 botones circulares del menú (`#72..#89`) están dibujados en `y = [0.97..1.99]` (debajo del borde inferior `y = +1.0`); revisar su animación/layout o `4:3`/`16:9`.
 - Input: `KPADRead`/`WPADProbe` en HLE con `[hle_hooks]`. En headless: `NWII_PRESS=<desde>-<hasta>=<máscara hex>`.
-- **Lockstep por defecto** (GPU en el reloj virtual; `NWII_LOCKSTEP=0` lo apaga) y sincronización del FPU
-  perezoso (`hle_sync_fpu_owner`): se fue el cuelgue de la tabla hash y las corridas son idénticas.
-- Bloqueo: **velocidad** (~30 M instr/s, `-O1`; el video Bink va a ~1 frame/s), frames Bink como bloques, y
-  A en la UI lanza `OSExecl("/sys/mpls_movie/player.dol")`, que cuelga. Plan en `NOTES.md` (investigación).
-- La auditoría del recompilador (2026-12-14) arregló `andis.`, `ps_res`/`ps_rsqrte`, `mulli` y `divw`.
-  Los fixes de punto flotante están aprobados y probados inocentes; se restauran en la próxima regeneración.
-- Para contar draws usar `NWII_FRAMESIG`; para capturas, `SDL_VIDEODRIVER=offscreen NWII_SCREENSHOT=<prefijo>`
-  (nunca abrir una ventana en el escritorio del usuario).
+- **Lockstep por defecto** (GPU en el reloj virtual; `NWII_LOCKSTEP=0` lo apaga) y sincronización del FPU perezoso (`hle_sync_fpu_owner`).
+- Parches `0001–0005` en `patches/nwiirecomp/` aplican limpio sobre `595f176`.
+- Para contar draws usar `NWII_FRAMESIG`; para capturas, `SDL_VIDEODRIVER=offscreen NWII_SCREENSHOT=<prefijo>` (nunca abrir una ventana en el escritorio del usuario).
 
 ## Depurar
 

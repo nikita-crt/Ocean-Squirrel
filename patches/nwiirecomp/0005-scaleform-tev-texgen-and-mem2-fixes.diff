@@ -1,0 +1,206 @@
+diff --git a/nWiiRuntime/include/runtime/gx_command.h b/nWiiRuntime/include/runtime/gx_command.h
+--- a/nWiiRuntime/include/runtime/gx_command.h
++++ b/nWiiRuntime/include/runtime/gx_command.h
+@@ -15,6 +15,8 @@
+ struct VertexData {
+     float pos[3];
+     float norm[3];
++    float raw_pos[3] = {0.f, 0.f, 0.f};
++    float raw_norm[3] = {0.f, 0.f, 0.f};
+     float color[4];
+     float tex[8][2];
+ 
+diff --git a/nWiiRuntime/include/runtime/gx_state.h b/nWiiRuntime/include/runtime/gx_state.h
+--- a/nWiiRuntime/include/runtime/gx_state.h
++++ b/nWiiRuntime/include/runtime/gx_state.h
+@@ -152,6 +152,8 @@
+       for (int i = 0xC0; i <= 0xDF; ++i) add_u32(bp[i]); 
+       for (int i = 0x28; i <= 0x2F; ++i) add_u32(bp[i]); 
+       for (int i = 0xE9; i <= 0xEE; ++i) add_u32(bp[i]); 
++      for (int i = 0xF6; i <= 0xFD; ++i) add_u32(bp[i]); 
++      for (int i = 0x40; i <= 0x47; ++i) add_u32(xf[i]);
+ 
+       for (int i = 0; i < 8; ++i) {
+           add_u8(texStages[i].format);
+diff --git a/nWiiRuntime/src/hle/texture_cache_gl.cpp b/nWiiRuntime/src/hle/texture_cache_gl.cpp
+--- a/nWiiRuntime/src/hle/texture_cache_gl.cpp
++++ b/nWiiRuntime/src/hle/texture_cache_gl.cpp
+@@ -26,11 +26,11 @@
+ }
+ 
+ void TextureCache::register_efb_texture(uint32_t addr, GLuint tex) {
+-    efb_textures[addr & 0x01FFFFFF] = tex;
++    efb_textures[addr & 0x1FFFFFFF] = tex;
+ }
+ 
+ GLuint TextureCache::find_efb_texture(uint32_t addr) const {
+-    auto it = efb_textures.find(addr & 0x01FFFFFF);
++    auto it = efb_textures.find(addr & 0x1FFFFFFF);
+     return it == efb_textures.end() ? 0 : it->second;
+ }
+ 
+diff --git a/nWiiRuntime/src/hle/gx/fifo_parser.cpp b/nWiiRuntime/src/hle/gx/fifo_parser.cpp
+--- a/nWiiRuntime/src/hle/gx/fifo_parser.cpp
++++ b/nWiiRuntime/src/hle/gx/fifo_parser.cpp
+@@ -818,6 +818,10 @@
+         if (off > buf_size)
+             return;
+ 
++        // Preserve raw object-space position/normal for GX_TG_POS / GX_TG_NRM texgen
++        vtx.raw_pos[0] = vtx.pos[0]; vtx.raw_pos[1] = vtx.pos[1]; vtx.raw_pos[2] = vtx.pos[2];
++        vtx.raw_norm[0] = vtx.norm[0]; vtx.raw_norm[1] = vtx.norm[1]; vtx.raw_norm[2] = vtx.norm[2];
++
+         // Transform by the per-draw matrix snapshot (GX 3x4). Doing it here,
+         // with the matrix captured at this draw's stream position, fixes the
+         // matrix-swap skinning scramble where a live render-time lookup would
+diff --git a/nWiiRuntime/src/hle/gx/tev_shader_gen.cpp b/nWiiRuntime/src/hle/gx/tev_shader_gen.cpp
+--- a/nWiiRuntime/src/hle/gx/tev_shader_gen.cpp
++++ b/nWiiRuntime/src/hle/gx/tev_shader_gen.cpp
+@@ -149,6 +149,7 @@
+     for (int i = 0; i < numTevs; ++i) {
+         const auto& stage = state.tevStages[i];
+         fs << "    // TEV Stage " << i << "\n";
++        fs << "    {\n";
+ 
+         if (stage.colorChan == 0) fs << "    rasColor = vColor0;\n";
+         else if (stage.colorChan == 1) fs << "    rasColor = vColor1;\n";
+@@ -293,6 +294,7 @@
+         if (stage.alphaClamp == 1) fs << "    aOut = clamp(aOut, 0.0, 1.0);\n";
+ 
+         fs << "    tevReg[" << (int)stage.alphaRegId << "].a = aOut;\n";
++        fs << "    }\n";
+     }
+     
+     fs << "    FragColor = tevReg[0];\n";
+diff --git a/nWiiRuntime/src/hle/gx/renderer_gl.cpp b/nWiiRuntime/src/hle/gx/renderer_gl.cpp
+--- a/nWiiRuntime/src/hle/gx/renderer_gl.cpp
++++ b/nWiiRuntime/src/hle/gx/renderer_gl.cpp
+@@ -71,6 +71,14 @@
+ 
+   glDeleteShader(v);
+   glDeleteShader(f);
++  GLint linked = 0;
++  glGetProgramiv(p, GL_LINK_STATUS, &linked);
++  if (!linked) {
++    char log[1024] = {0};
++    GLsizei n = 0;
++    glGetProgramInfoLog(p, sizeof(log) - 1, &n, log);
++    fprintf(stderr, "[SHADER LINK FAIL] prog=%u: %s\n", p, log);
++  }
+   return p;
+ }
+ 
+@@ -286,22 +294,47 @@
+       bv.nx = vtx.norm[0]; bv.ny = vtx.norm[1]; bv.nz = vtx.norm[2];
+     }
+   }
+-  if (vtx.has_tex[0]) {
+-    bv.u = vtx.tex[0][0];
+-    bv.v = vtx.tex[0][1];
+-    // Texgen: transform the input UV by its texture matrix (shared XF matrix
+-    // memory). GX tex matrices live at indices 30-60; anything below is a
+-    // position matrix, so treat that as pass-through. Zero matrices (an
+-    // index the game never loaded) also fall back, to avoid collapsing UVs.
++  // TexCoordGen0 (XF 0x1040): support GX_TG_POS, GX_TG_NRM, and GX_TG_TEX0..7
++  // using the real texture matrix in g_state.posMatrices (defTexMtxIdx[0]).
++  if (g_state.numTexGens > 0) {
++    const uint32_t tg0 = g_state.xf[0x040];
++    const uint32_t inputform = (tg0 >> 2) & 1;   // 0 = AB11, 1 = ABC1
++    const uint32_t sourcerow = (tg0 >> 7) & 0x1F;
++    float s = 0.f, t = 0.f, r = 0.f, q = 1.f;
++    if (sourcerow == 0) { // GX_TG_POS
++      s = vtx.raw_pos[0]; t = vtx.raw_pos[1];
++      r = inputform ? vtx.raw_pos[2] : 1.0f;
++      q = inputform ? 1.0f : 0.0f;
++    } else if (sourcerow == 1) { // GX_TG_NRM
++      s = vtx.raw_norm[0]; t = vtx.raw_norm[1];
++      r = inputform ? vtx.raw_norm[2] : 1.0f;
++      q = inputform ? 1.0f : 0.0f;
++    } else if (sourcerow >= 5 && sourcerow <= 12) { // Hardware XF TexGen: 5..12 = TEX0..7
++      int idx = (int)(sourcerow - 5);
++      if (vtx.has_tex[idx]) { s = vtx.tex[idx][0]; t = vtx.tex[idx][1]; }
++      r = inputform ? 0.0f : 1.0f;
++      q = inputform ? 1.0f : 0.0f;
++    } else if (sourcerow == 2) { // COLORS
++      s = bv.r; t = bv.g; r = 0.0f; q = 1.0f;
++    } else if (vtx.has_tex[0]) {
++      s = vtx.tex[0][0]; t = vtx.tex[0][1];
++      r = inputform ? 0.0f : 1.0f;
++      q = inputform ? 1.0f : 0.0f;
++    }
++    bv.u = s;
++    bv.v = t;
+     int ti = vtx.texMtxIdx[0];
+-    if (g_state.numTexGens > 0 && ti >= 30 && ti * 4 + 8 <= 256) {
++    if (ti >= 30 && ti * 4 + 8 <= 256) {
+       const float *m = &g_state.posMatrices[ti * 4];
+-      if (m[0] || m[1] || m[3] || m[4] || m[5] || m[7]) {
+-        float s = vtx.tex[0][0], t = vtx.tex[0][1];
+-        bv.u = m[0] * s + m[1] * t + m[2] + m[3];
+-        bv.v = m[4] * s + m[5] * t + m[6] + m[7];
++      bool nz = (m[0] || m[1] || m[2] || m[3] || m[4] || m[5] || m[6] || m[7]);
++      if (nz) {
++        bv.u = m[0] * s + m[1] * t + m[2] * r + m[3] * q;
++        bv.v = m[4] * s + m[5] * t + m[6] * r + m[7] * q;
+       }
+     }
++  } else if (vtx.has_tex[0]) {
++    bv.u = vtx.tex[0][0];
++    bv.v = vtx.tex[0][1];
+   }
+ 
+   float x = vtx.pos[0], y = vtx.pos[1], z = vtx.pos[2];
+@@ -403,6 +436,7 @@
+ static void CopyEfbToTexture(GLuint tex, int x, int y, int w, int h) {
+   GLint cur = 0;
+   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
++  glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, tex);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+   if (!s_copy_fbo) glGenFramebuffers(1, &s_copy_fbo);
+@@ -422,6 +456,7 @@
+   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
+   if (!s_xfb_fbo) {
+     glGenTextures(1, &s_xfb_tex);
++    glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, s_xfb_tex);
+     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kEfbW, kEfbH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+@@ -650,7 +685,7 @@
+   ApplyCullMode();
+ 
+   for (int i = 0; i < 8; ++i) {
+-    if (g_state.texStages[i].base_addr != 0 && s_active_shader.uTex[i] >= 0) {
++    if (s_active_shader.uTex[i] >= 0) {
+       glUniform1i(s_active_shader.uTex[i], i);
+     }
+   }
+@@ -888,8 +923,7 @@
+             glBindFramebuffer(GL_READ_FRAMEBUFFER, cur);
+             glReadPixels(0, 0, kEfbW, kEfbH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+             char name[512];
+-            std::snprintf(name, sizeof name, "%s_%lu_%s.ppm", efbdump, copy_no,
+-                          (cmd.val & 0x4000) ? "xfb" : "tex");
++            std::snprintf(name, sizeof name, "%s_%lu.ppm", efbdump, copy_no);
+             if (FILE *f = std::fopen(name, "wb")) {
+               std::fprintf(f, "P6 %d %d 255\n", kEfbW, kEfbH);
+               for (int yy = kEfbH - 1; yy >= 0; --yy)
+@@ -943,6 +977,7 @@
+               GLuint tex = nwii::runtime::hle::TextureCache::get().find_efb_texture(dest);
+               if (!tex) glGenTextures(1, &tex);
+               CopyEfbToTexture(tex, x, y, w, h);
++              glActiveTexture(GL_TEXTURE0);
+               glBindTexture(GL_TEXTURE_2D, tex);
+               glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+               glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+@@ -958,9 +993,9 @@
+           for (int i = 0; i < 8; ++i) {
+             const auto &stage = g_state.texStages[i];
+             if (stage.base_addr != 0 && stage.width > 0 && stage.height > 0) {
++              glActiveTexture(GL_TEXTURE0 + i);
+               GLuint tex = nwii::runtime::hle::TextureCache::get().get_texture(
+                   *g_ctx_ptr, stage);
+-              glActiveTexture(GL_TEXTURE0 + i);
+               glBindTexture(GL_TEXTURE_2D, tex);
+             }
+           }
